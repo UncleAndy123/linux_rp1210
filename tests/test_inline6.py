@@ -107,6 +107,36 @@ t0 = time.time()
 i6.close()
 check(time.time() - t0 < 2, "close after unplug is quick")
 
+# --- USB backend choice: pyusb when installed, else the built-in libusb backend ----------------------------
+import inline6can.device as D                                  # noqa: E402
+calls = []
+
+
+def no_pyusb():
+    calls.append("pyusb")
+    raise ImportError("No module named 'usb'")
+
+
+def libusb_ok():
+    calls.append("libusb")
+    return "LIBUSB-DEV"
+
+
+real = (D._find_pyusb, D._find_libusb)
+D._find_pyusb, D._find_libusb = no_pyusb, libusb_ok
+check(D.find_device("auto") == ("LIBUSB-DEV", "libusb") and calls == ["pyusb", "libusb"], "auto falls back")
+try:
+    D.find_device("pyusb")
+    check(False, "forced pyusb without pyusb")
+except OSError as e:
+    check("python3-usb" in str(e), "forced pyusb says what to install")
+D._find_pyusb = lambda: "PYUSB-DEV"
+check(D.find_device("auto") == ("PYUSB-DEV", "pyusb"), "auto prefers pyusb")
+check(D.find_device("libusb") == ("LIBUSB-DEV", "libusb"), "forced libusb")
+D._find_pyusb, D._find_libusb = real
+from inline6can import libusb as LU                            # noqa: E402
+check(LU._err(-4, "x").errno == 19 and LU._err(-7, "x").errno == 110, "libusb errors map to errno")
+
 # --- SocketCAN conversion ----------------------------------------------------------------------------------
 raw = S.to_socketcan(True, 0x18FFE0E0, b"\x01\x02")
 check(struct.unpack("=I", raw[:4])[0] == 0x98FFE0E0 and raw[4] == 2, "to can_frame (EFF flag, dlc)")

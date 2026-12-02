@@ -44,13 +44,28 @@ jobs:
           sudo apt-get install -y -qq lintian >/dev/null
           lintian --tag-display-limit 0 "${{ steps.build.outputs.deb }}"
 
+      - name: Install without python3-usb / can-utils (no universe), libusb fallback
+        run: |
+          printf 'Package: python3-usb can-utils\nPin: release *\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/no-universe
+          sudo apt-get remove -y -q python3-usb can-utils || true
+          sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
+          ! python3 -c "import usb" 2>/dev/null
+          cd /
+          set +e; inline6-can; rc=$?; set -e
+          [ "$rc" = 3 ] || { echo "::error::libusb fallback: expected exit 3 with no adapter, got $rc"; exit 1; }
+          sudo rm /etc/apt/preferences.d/no-universe
+          sudo apt-get purge -y -q linux-rp1210
+
       - name: Install and smoke test
         run: |
           sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
+          python3 -c "import usb; print('pyusb', usb.__version__)"
           cd /
           inline6-can --version
-          set +e; inline6-can; rc=$?; set -e
-          [ "$rc" = 3 ] || { echo "::error::expected exit 3 with no adapter, got $rc"; exit 1; }
+          for b in auto pyusb libusb; do
+            set +e; inline6-can --backend $b; rc=$?; set -e
+            [ "$rc" = 3 ] || { echo "::error::--backend $b: expected exit 3 with no adapter, got $rc"; exit 1; }
+          done
           systemd-analyze verify /usr/lib/systemd/system/inline6-can.service 2>&1 | grep -v "man inline6-can" || true
           udevadm verify /usr/lib/udev/rules.d/60-cummins-inline6.rules
           if lsmod | grep -q '^vcan'; then

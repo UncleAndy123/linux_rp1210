@@ -14,16 +14,33 @@ class NotFound(OSError):
     pass
 
 
-def find_device():
-    """Open the first INLINE 6 on the bus (pyusb device)."""
-    try:
-        import usb.core
-    except ImportError as e:
-        raise OSError("pyusb is missing: sudo apt install python3-usb") from e
+NO_PERMISSION = ("no permission for the INLINE 6: install the udev rule (the .deb does) and replug, "
+                 "or run as root")
+
+
+class _PyusbDevice:
+    """pyusb device with the same write()/read()/close() as LibusbDevice."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def write(self, ep, data, timeout=1000):
+        return self.d.write(ep, data, timeout)
+
+    def read(self, ep, size, timeout=1000):
+        return bytes(self.d.read(ep, size, timeout))
+
+    def close(self):
+        import usb.util
+        usb.util.dispose_resources(self.d)
+
+
+def _find_pyusb():
+    import usb.core                                    # ImportError -> caller falls back to libusb
     try:
         d = usb.core.find(idVendor=VID, idProduct=PID)
     except usb.core.NoBackendError as e:
-        raise OSError("libusb not found: sudo apt install libusb-1.0-0") from e
+        raise ImportError("pyusb has no libusb backend") from e
     if d is None:
         raise NotFound(f"INLINE 6 (USB {VID:04x}:{PID:04x}) not found")
     try:
@@ -35,10 +52,33 @@ def find_device():
         d.set_configuration()
     except Exception as e:
         if getattr(e, "errno", None) in (errno.EACCES, errno.EPERM):
-            raise OSError("no permission for the INLINE 6: install the udev rule (the .deb does) "
-                          "and replug, or run as root") from e
+            raise OSError(NO_PERMISSION) from e
         raise
-    return d
+    return _PyusbDevice(d)
+
+
+def _find_libusb():
+    from .libusb import LibusbDevice
+    try:
+        return LibusbDevice(VID, PID)
+    except OSError as e:
+        if e.errno == errno.ENOENT and "libusb-1.0 not found" not in str(e):
+            raise NotFound(f"INLINE 6 (USB {VID:04x}:{PID:04x}) not found") from e
+        if e.errno in (errno.EACCES, errno.EPERM):
+            raise OSError(NO_PERMISSION) from e
+        raise
+
+
+def find_device(backend="auto"):
+    """Open the first INLINE 6. backend: "pyusb" (python3-usb), "libusb" (built-in ctypes), or "auto"
+    (pyusb if it's installed, otherwise libusb). Returns (device, backend name)."""
+    if backend in ("auto", "pyusb"):
+        try:
+            return _find_pyusb(), "pyusb"
+        except ImportError as e:
+            if backend == "pyusb":
+                raise OSError(f"pyusb unavailable ({e}): sudo apt install python3-usb") from e
+    return _find_libusb(), "libusb"
 
 
 def _is_timeout(e):
@@ -57,9 +97,13 @@ class Inline6:
     on_rx(channel, extended, can_id, data, timestamp_ms) is called from the reader thread.
     """
 
-    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16):
+    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16, backend="auto"):
         self.on_rx, self.log = on_rx or (lambda *a: None), log
-        self.dev = dev if dev is not None else find_device()
+        if dev is None:
+            dev, self.backend = find_device(backend)
+        else:
+            self.backend = "custom"
+        self.dev = dev
         self.msgid, self.lock = 0, threading.Lock()
         self.replies, self.parser = queue.Queue(), Parser()
         self.inflight = threading.BoundedSemaphore(max_inflight)
@@ -165,7 +209,7 @@ class Inline6:
         if r[:1] != b"\x00":
             raise OSError(f"INLINE 6 refused raw CAN ({r.hex()})")
         fw = self.info.get("firmware", "?")
-        self.log(f"INLINE 6 (firmware {fw}) open on CAN{channel}, " +
+        self.log(f"INLINE 6 (firmware {fw}, {self.backend}) open on CAN{channel}, " +
                  (f"{baud} kbit/s" if baud else "bit rate auto-detected from bus traffic"))
 
     def send(self, can_id, data, extended=True, timeout=1.0):
@@ -186,8 +230,9 @@ class Inline6:
                     break
         self.alive = False
         self._rx_thread.join(1)
-        try:
-            import usb.util
-            usb.util.dispose_resources(self.dev)
-        except Exception:
-            pass
+        close = getattr(self.dev, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                pass

@@ -24,13 +24,16 @@ def main(argv=None):
     ap.add_argument("--channel", type=int, choices=(1, 2), default=1, help="CAN1 (J1939 pins, default) or CAN2")
     ap.add_argument("--baud", type=int, choices=(250, 500), help="force a bit rate instead of auto-detect "
                                                                  "(experimental)")
+    ap.add_argument("--backend", choices=("auto", "pyusb", "libusb"), default="auto",
+                    help="USB access: pyusb (python3-usb) or the built-in libusb-1.0 backend; auto = pyusb if "
+                         "installed, else libusb")
     ap.add_argument("--dump", action="store_true", help="print received frames instead of bridging")
     ap.add_argument("--info", action="store_true", help="print adapter firmware and ID, then exit")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     a = ap.parse_args(argv)
 
     try:
-        i6 = Inline6(log=log)
+        i6 = Inline6(log=log, backend=a.backend)
     except NotFound as e:
         log(str(e))
         return EXIT_NOT_FOUND
@@ -43,6 +46,7 @@ def main(argv=None):
             st = i6.cmd(C_STATUS)
             ident = i6.cmd(C_ID, b"\x00")
             print(f"firmware {st[7]}.{st[8]:02d}" if len(st) >= 9 else f"status {st.hex(' ')}")
+            print(f"usb backend {i6.backend}")
             print("id " + ident[1:].decode("ascii", "replace").strip(",!= "))
             return 0
         i6.open(a.channel, a.baud)

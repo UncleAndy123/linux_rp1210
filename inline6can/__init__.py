@@ -1,2 +1,2 @@
 """Cummins INLINE 6 datalink adapter as a Linux SocketCAN adapter (userspace USB driver)."""
-__version__ = "0.1.0"
+__version__ = "0.1.1"

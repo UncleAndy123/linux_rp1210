@@ -18,7 +18,10 @@ Download the `.deb` from [Releases](https://github.com/UncleAndy123/linux_rp1210
 sudo apt install ./linux-rp1210_*_all.deb
 ```
 
-Debian/Ubuntu (and derivatives) with systemd. It pulls in `python3-usb`; `can-utils` is recommended.
+Debian/Ubuntu (and derivatives) with systemd. USB access goes through `python3-usb` if apt can install it,
+otherwise straight through `libusb-1.0-0` (in Ubuntu main, normally already installed), so the package also
+installs on machines without the universe section or without internet. `can-utils` is recommended, not
+required.
 
 ## Use
 
