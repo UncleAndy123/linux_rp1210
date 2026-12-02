@@ -1,0 +1,16 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: linux_rp1210
+Source: https://github.com/UncleAndy123/linux_rp1210
+Disclaimer: Not affiliated with or endorsed by Cummins Inc. "Cummins" and "INLINE" are trademarks of
+ Cummins Inc., used only to identify the hardware. The USB protocol was reverse engineered for
+ interoperability; no Cummins software or firmware is included.
+
+Files: *
+Copyright: 2026 UncleAndy123
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+ General Public License as published by the Free Software Foundation, either version 3 of the License,
+ or (at your option) any later version.
+ .
+ On Debian systems, the complete text of the GNU General Public License version 3 can be found in
+ "/usr/share/common-licenses/GPL-3".

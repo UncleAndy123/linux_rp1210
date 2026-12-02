@@ -1,0 +1,10 @@
+#!/bin/sh
+# Create and bring up the vcan interface the INLINE 6 bridge uses (idempotent).
+set -e
+IFACE="${1:-inline6}"
+modprobe vcan 2>/dev/null || true
+if ! ip link show "$IFACE" >/dev/null 2>&1; then
+    ip link add dev "$IFACE" type vcan
+fi
+ip link set "$IFACE" txqueuelen 1000 2>/dev/null || true
+ip link set "$IFACE" up

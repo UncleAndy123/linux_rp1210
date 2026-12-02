@@ -1,0 +1,17 @@
+Package: linux-rp1210
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.8), python3-usb, iproute2, kmod, udev
+Recommends: can-utils
+Maintainer: UncleAndy123 <UncleAndy123@users.noreply.github.com>
+Homepage: https://github.com/UncleAndy123/linux_rp1210
+Description: Cummins INLINE 6 datalink adapter as a SocketCAN interface
+ Userspace USB driver for the Cummins INLINE 6 (USB 0afe:0004), which has no
+ Linux support and whose Windows driver no longer loads on Windows 11.
+ .
+ Plugging the adapter in brings up a SocketCAN interface named "inline6", so
+ candump, SavvyCAN, python-can and other SocketCAN tools can use it for raw
+ CAN / J1939. The bit rate (250k or 500k) is detected by the adapter from bus
+ traffic. Not affiliated with or endorsed by Cummins Inc.

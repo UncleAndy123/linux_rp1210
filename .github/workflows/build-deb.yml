@@ -1,0 +1,80 @@
+name: Build .deb
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tests (simulated adapter)
+        run: timeout 120 python3 -u tests/test_inline6.py
+
+      - name: SocketCAN end-to-end test (vcan0)
+        run: |
+          if sudo modprobe vcan 2>/dev/null || { sudo apt-get install -y -qq linux-modules-extra-$(uname -r) >/dev/null && sudo modprobe vcan; }; then
+            sudo ip link add dev vcan0 type vcan && sudo ip link set vcan0 up
+            TEST_VCAN=vcan0 timeout 120 python3 -u tests/test_inline6.py | tee /tmp/t.log
+            grep -q "SocketCAN end-to-end on vcan0: ok" /tmp/t.log
+          else
+            echo "::warning::vcan kernel module not available on this runner - SocketCAN test skipped"
+          fi
+
+      - name: Build package
+        id: build
+        run: |
+          deb=$(packaging/build-deb.sh | tail -1)
+          echo "deb=$deb" >> "$GITHUB_OUTPUT"
+          echo "version=$(python3 -c 'import inline6can; print(inline6can.__version__)')" >> "$GITHUB_OUTPUT"
+          dpkg-deb -I "$deb"
+
+      - name: Lint
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq lintian >/dev/null
+          lintian --tag-display-limit 0 "${{ steps.build.outputs.deb }}"
+
+      - name: Install and smoke test
+        run: |
+          sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
+          cd /
+          inline6-can --version
+          set +e; inline6-can; rc=$?; set -e
+          [ "$rc" = 3 ] || { echo "::error::expected exit 3 with no adapter, got $rc"; exit 1; }
+          systemd-analyze verify /usr/lib/systemd/system/inline6-can.service 2>&1 | grep -v "man inline6-can" || true
+          udevadm verify /usr/lib/udev/rules.d/60-cummins-inline6.rules
+          if lsmod | grep -q '^vcan'; then
+            sudo /usr/lib/linux-rp1210/vcan-up inline6 && ip -details link show inline6
+          fi
+          sudo apt-get purge -y -q linux-rp1210
+          [ ! -e /usr/bin/inline6-can ] && [ ! -e /etc/default/inline6-can ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-rp1210-deb
+          path: dist/*.deb
+
+      - name: Release (new version only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists - bump inline6can/__init__.py to publish a new one"
+          else
+            gh release create "$tag" "${{ steps.build.outputs.deb }}" --target "$GITHUB_SHA" \
+              --title "linux-rp1210 $VERSION" \
+              --notes "Install: \`sudo apt install ./$(basename ${{ steps.build.outputs.deb }})\`, then plug in the INLINE 6 and use the \`inline6\` SocketCAN interface. See the README."
+          fi

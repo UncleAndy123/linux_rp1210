@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    getent group plugdev >/dev/null || addgroup --system plugdev || true
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+    fi
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules || true
+        # apply to an adapter that is already plugged in (also starts the service)
+        udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=0afe --attr-match=idProduct=0004 || true
+    fi
+fi
+exit 0
