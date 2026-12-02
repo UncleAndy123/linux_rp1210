@@ -47,7 +47,7 @@ CK = (−sum of the bytes after LEN, before CK) & 0xFF
 | `04 44` | init delay | `42` |
 | `54 00 32 0a` | CAN retries: 0x0032 ticks apart, 10 retries | `00` |
 | `46 00` | read adapter ID | `00` + ASCII ID |
-| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` once the bit rate is detected |
+| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` once the bit rate is detected. inline6d reads the rate from the low bits of byte 2 (2 = 500k seen on a live bus; 1 = 250k assumed, unverified) |
 | `0d 04` | pass all frames of protocol 4 (raw CAN); channel in HDR bit 7 | `00` |
 
 Close: `05 40`, `2b`, `3d`.

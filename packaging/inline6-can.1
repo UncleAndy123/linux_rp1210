@@ -8,8 +8,9 @@ inline6-can \- use a Cummins INLINE 6 datalink adapter as a SocketCAN interface
 Talks to a Cummins INLINE 6 (USB 0afe:0004) directly over USB and forwards raw CAN frames between the
 adapter and the SocketCAN interface \fIIFACE\fR (default \fBinline6\fR), usually a vcan created for it.
 .PP
-The packaged service \fBinline6-can.service\fR does this automatically when the adapter is plugged in;
-its settings are in \fI/etc/default/inline6-can\fR.
+Normally the adapter is owned by \fBinline6d\fR(8) (\fBinline6d.service\fR), which provides the same
+interface plus the RP1210 API. Stop it (\fBsudo systemctl stop inline6d\fR) before running
+\fBinline6-can\fR by hand; only one program can use the adapter at a time.
 .PP
 The adapter detects the bus bit rate (250 or 500 kbit/s) from traffic already on the bus. On a silent
 bus nothing acknowledges the frames you send and they are reported as not acknowledged.
@@ -39,5 +40,6 @@ inline6-can inline6
 candump inline6
 .fi
 .SH SEE ALSO
+.BR inline6d (8),
 .BR candump (1),
 .BR ip-link (8)

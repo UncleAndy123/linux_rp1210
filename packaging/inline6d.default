@@ -1,0 +1,15 @@
+# Settings for inline6d.service (Cummins INLINE 6: RP1210 API + SocketCAN interface).
+# After editing: sudo systemctl restart inline6d
+
+# SocketCAN interface the adapter appears as (a vcan created for it). Use it like any CAN interface:
+#   candump inline6     SavvyCAN / python-can: socketcan, channel "inline6"
+# RP1210 programs use /rp1210/so/inline6.so (device 1) whether or not this is set.
+IFACE=inline6
+
+# Channel bridged to the interface: 1 = CAN1 (J1939, 9-pin Deutsch pins C/D), 2 = CAN2
+CHANNEL=1
+
+# Extra options (see: inline6d --help). The adapter detects 250k/500k from bus traffic by itself.
+#   OPTIONS="--baud 500"            force a rate on the bridged channel (experimental)
+#   OPTIONS="--socket-mode 0660"    only root and the rp1210 group may use the RP1210 API (default: everyone)
+OPTIONS=

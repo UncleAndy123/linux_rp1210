@@ -108,6 +108,7 @@ class Inline6:
         self.replies, self.parser = queue.Queue(), Parser()
         self.inflight = threading.BoundedSemaphore(max_inflight)
         self.alive, self.gone, self.channel = True, False, 0
+        self.enabled = set()
         self.tx_ok = self.tx_err = self.rx_n = 0
         self.info = {}
         self._rx_thread = threading.Thread(target=self._reader, name="inline6-rx", daemon=True)
@@ -184,11 +185,8 @@ class Inline6:
         raise TimeoutError(f"INLINE 6: no reply to command 0x{code:02X}")
 
     # ---------------------------------------------------------------- CAN
-    def open(self, channel=1, baud=None):
-        """channel 1 = CAN1 (J1939 pins C/D), 2 = CAN2. baud None = adapter auto-detects 250k/500k."""
-        if channel not in (1, 2):
-            raise ValueError("channel must be 1 or 2")
-        self.channel = channel - 1
+    def init(self):
+        """Adapter start-up sequence (as the Windows driver does it). Channels are enabled separately."""
         st = self.cmd(C_STATUS)
         if len(st) >= 9:
             self.info["firmware"] = f"{st[7]}.{st[8]:02d}"
@@ -200,26 +198,55 @@ class Inline6:
         if len(ident) > 1:
             self.info["id"] = ident[1:].decode("ascii", "replace").strip(",!= ")
         self.cmd(C_STATUS)
+        self.enabled = set()
+
+    def enable(self, channel, baud=None):
+        """Receive raw CAN on channel 1 (CAN1, J1939 pins C/D) or 2 (CAN2)."""
+        if channel not in (1, 2):
+            raise ValueError("channel must be 1 or 2")
+        ch = channel - 1
         if baud:
             if int(baud) not in BAUD_CODES:
                 raise ValueError("the INLINE 6 supports 250 or 500 kbit/s")
-            r = self.cmd(C_BAUD, bytes([0, BAUD_CODES[int(baud)]]), channel=self.channel)
+            r = self.cmd(C_BAUD, bytes([0, BAUD_CODES[int(baud)]]), channel=ch)
             self.log(f"set {baud}k -> {r.hex() or 'ok'}")
-        r = self.cmd(C_PASS_ALL, bytes([TYPE_CAN]), channel=self.channel)
-        if r[:1] != b"\x00":
-            raise OSError(f"INLINE 6 refused raw CAN ({r.hex()})")
+        if channel not in self.enabled:
+            r = self.cmd(C_PASS_ALL, bytes([TYPE_CAN]), channel=ch)
+            if r[:1] != b"\x00":
+                raise OSError(f"INLINE 6 refused raw CAN on CAN{channel} ({r.hex()})")
+            self.enabled = self.enabled | {channel}
+
+    def speed(self, channel=1):
+        """Bit rate the adapter has detected on a channel, in bit/s; 0 = not detected yet (silent bus).
+
+        From the status reply: byte 2 is 0x40 on a silent bus and 0x42 on a live 500k bus; the low bits are
+        taken as the rate (2 = 500k, 1 = 250k assumed). Only CAN1's byte is known.
+        """
+        st = self.cmd(C_STATUS)
+        if channel != 1 or len(st) < 3:
+            return 0
+        return {1: 250000, 2: 500000}.get(st[2] & 3, 0)
+
+    def open(self, channel=1, baud=None):
+        """init() + enable(channel); channel also becomes the default for send()."""
+        self.init()
+        self.enable(channel, baud)
+        self.channel = channel - 1
         fw = self.info.get("firmware", "?")
         self.log(f"INLINE 6 (firmware {fw}, {self.backend}) open on CAN{channel}, " +
                  (f"{baud} kbit/s" if baud else "bit rate auto-detected from bus traffic"))
 
-    def send(self, can_id, data, extended=True, timeout=1.0):
-        """Queue one frame. Raises TimeoutError when frames aren't being acknowledged on the bus."""
+    def send(self, can_id, data, extended=True, timeout=1.0, channel=None):
+        """Queue one frame on `channel` (1/2; default: the one open() used). timeout=0 never waits.
+        Raises TimeoutError when frames aren't being acknowledged on the bus (in-flight window full)."""
         if self.gone:
             raise OSError("INLINE 6 disconnected")
-        if not self.inflight.acquire(timeout=timeout):
+        ok = self.inflight.acquire(timeout=timeout) if timeout else self.inflight.acquire(False)
+        if not ok:
             raise TimeoutError("INLINE 6: frames not acknowledged (bus silent, wrong channel or bit rate?)")
+        ch = self.channel if channel is None else channel - 1
         payload = bytes([0, 1 if extended else 0]) + struct.pack(">I", can_id) + bytes(data[:8])
-        self._write(build(TYPE_CAN, self._next(), payload, self.channel))
+        self._write(build(TYPE_CAN, self._next(), payload, ch))
 
     def close(self):
         if not self.gone:

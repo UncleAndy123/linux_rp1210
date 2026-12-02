@@ -1,0 +1,22 @@
+.TH RP1210-TEST 1 "December 2026" "linux-rp1210" "User Commands"
+.SH NAME
+rp1210-test \- list and try RP1210 implementations on Linux
+.SH SYNOPSIS
+.B rp1210-test \-l
+.br
+.B rp1210-test
+[\fB\-n\fR \fIname\fR|\fIpath.so\fR] [\fB\-p\fR \fIprotocol\fR] [\fB\-t\fR \fIseconds\fR] [\fB\-x\fR \fIID\fR#\fIHEXDATA\fR]
+.SH DESCRIPTION
+With \fB\-l\fR, lists the implementations named in \fI/rp1210/rp121032.ini\fR. Otherwise loads
+\fI/rp1210/so/NAME.so\fR (default \fBinline6\fR), connects to device 1, prints versions, hardware
+status and bus speed, sets all filters to pass, optionally sends one frame (echo on), prints received
+frames for the given time (default 5 s) and disconnects.
+.SH OPTIONS
+.TP
+.B \-p protocol
+Connect string, default \fBCAN:Baud=Auto\fR.
+.TP
+.B \-x ID#HEXDATA
+Send one frame, e.g. \fB18EAFF00#00EE00\fR (IDs written with more than 3 hex digits are sent as 29-bit).
+.SH SEE ALSO
+.BR inline6d (8)

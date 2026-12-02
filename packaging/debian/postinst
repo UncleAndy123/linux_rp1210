@@ -1,13 +1,33 @@
 #!/bin/sh
 set -e
+dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
 if [ "$1" = "configure" ]; then
     getent group plugdev >/dev/null || addgroup --system plugdev || true
+    # RP1210E non-Windows layout: user and group rp1210 own /rp1210
+    getent group rp1210 >/dev/null || addgroup --system rp1210
+    getent passwd rp1210 >/dev/null || adduser --system --ingroup rp1210 --no-create-home \
+        --home /rp1210 --shell /usr/sbin/nologin --gecos "RP1210 implementations" rp1210
+    adduser rp1210 plugdev >/dev/null 2>&1 || true
+    chown rp1210:rp1210 /rp1210 /rp1210/so /rp1210/inline6 /rp1210/so/inline6.so /rp1210/inline6.ini
+    chmod 775 /rp1210 /rp1210/so /rp1210/inline6
+    chmod 555 /rp1210/so/inline6.so
+    chmod 664 /rp1210/inline6.ini
+    /usr/lib/linux-rp1210/rp1210-register add inline6
+    # settings carried over from 0.1.x (/etc/default/inline6-can)
+    if [ -f /etc/default/inline6d.from-inline6-can ]; then
+        grep -E '^(IFACE|CHANNEL|OPTIONS)=' /etc/default/inline6d.from-inline6-can | while IFS='=' read -r k v; do
+            sed -i "s|^$k=.*|$k=$v|" /etc/default/inline6d
+        done || true
+        rm -f /etc/default/inline6d.from-inline6-can
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
+        systemctl enable inline6d.service >/dev/null 2>&1 || true
+        systemctl restart inline6d.service || true
     fi
     if command -v udevadm >/dev/null; then
         udevadm control --reload-rules || true
-        # apply to an adapter that is already plugged in (also starts the service)
+        # new group/permissions for an adapter that is already plugged in
         udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=0afe --attr-match=idProduct=0004 || true
     fi
 fi

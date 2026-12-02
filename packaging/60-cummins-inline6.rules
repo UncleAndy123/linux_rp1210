@@ -1,4 +1,4 @@
 # Cummins INLINE 6 datalink adapter (linux-rp1210)
-# Lets logged-in users and the plugdev group open it, and starts the SocketCAN bridge service on plug-in.
+# Lets logged-in users and the plugdev group open it, and starts the daemon on plug-in.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0afe", ATTR{idProduct}=="0004", \
-  MODE="0660", GROUP="plugdev", TAG+="uaccess", TAG+="systemd", ENV{SYSTEMD_WANTS}+="inline6-can.service"
+  MODE="0660", GROUP="plugdev", TAG+="uaccess", TAG+="systemd", ENV{SYSTEMD_WANTS}+="inline6d.service"

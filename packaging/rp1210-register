@@ -1,0 +1,46 @@
+#!/bin/sh
+# Add or remove an RP1210 implementation in /rp1210/rp121032.ini (RP1210E non-Windows layout).
+#   rp1210-register add|remove <name> [ini]
+# Never overwrites the file: other vendors' entries and any other content are kept.
+set -eu
+ACT="${1:?usage: rp1210-register add|remove <name> [ini]}"
+NAME="${2:?name}"
+INI="${3:-/rp1210/rp121032.ini}"
+TMP="$INI.tmp.$$"
+trap 'rm -f "$TMP"' EXIT
+
+if [ ! -f "$INI" ]; then
+    [ "$ACT" = add ] || exit 0
+    printf '[RP1210Support]\nAPIImplementations=%s\n' "$NAME" > "$TMP"
+else
+    # LF line endings; section and key names are case-insensitive
+    tr -d '\r' < "$INI" | awk -v act="$ACT" -v name="$NAME" '
+    function fix(line,    k, v, n, i, a, out, seen) {
+        k = substr(line, 1, index(line, "=") - 1); v = substr(line, index(line, "=") + 1)
+        n = split(v, a, ","); out = ""; seen = 0
+        for (i = 1; i <= n; i++) {
+            gsub(/^[ \t]+|[ \t]+$/, "", a[i])
+            if (a[i] == "" ) continue
+            if (tolower(a[i]) == tolower(name)) { if (act == "remove" || seen) continue; seen = 1 }
+            out = out (out == "" ? "" : ",") a[i]
+        }
+        if (act == "add" && !seen) out = out (out == "" ? "" : ",") name
+        return k "=" out
+    }
+    /^[ \t]*\[/ {
+        if (insec && !done && act == "add") { print "APIImplementations=" name; done = 1 }
+        insec = (tolower($0) ~ /^[ \t]*\[rp1210support\][ \t]*$/); if (insec) found = 1
+        print; next
+    }
+    insec && tolower($0) ~ /^[ \t]*apiimplementations[ \t]*=/ { sub(/^[ \t]+/, ""); print fix($0); done = 1; next }
+    { print }
+    END {
+        if (act != "add" || done) exit
+        if (!found) print "[RP1210Support]"
+        print "APIImplementations=" name
+    }' > "$TMP"
+fi
+if [ -f "$INI" ] && cmp -s "$TMP" "$INI"; then exit 0; fi
+if getent group rp1210 >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then chown rp1210:rp1210 "$TMP"; fi
+chmod 664 "$TMP"
+mv "$TMP" "$INI"

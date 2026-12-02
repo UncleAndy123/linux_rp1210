@@ -1,6 +1,9 @@
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then
-    systemctl stop inline6-can.service >/dev/null 2>&1 || true
+    systemctl stop inline6d.service >/dev/null 2>&1 || true
+fi
+if [ "$1" = "remove" ] && [ -x /usr/lib/linux-rp1210/rp1210-register ]; then
+    /usr/lib/linux-rp1210/rp1210-register remove inline6 || true
 fi
 exit 0

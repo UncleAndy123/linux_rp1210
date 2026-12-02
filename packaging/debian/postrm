@@ -1,9 +1,24 @@
 #!/bin/sh
 set -e
-if [ -d /run/systemd/system ]; then
-    systemctl daemon-reload || true
+dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable inline6d.service >/dev/null 2>&1 || true
+        systemctl daemon-reload || true
+    fi
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload-rules || true
+    fi
 fi
-if command -v udevadm >/dev/null; then
-    udevadm control --reload-rules || true
+if [ "$1" = "purge" ]; then
+    # rp121032.ini and the rp1210 user stay if other RP1210 implementations are installed
+    if [ -f /rp1210/rp121032.ini ] && ! grep -qi '^[ \t]*apiimplementations[ \t]*=[ \t]*[^ \t]' /rp1210/rp121032.ini; then
+        rm -f /rp1210/rp121032.ini
+    fi
+    rmdir /rp1210/inline6 /rp1210/so /rp1210 2>/dev/null || true
+    if [ ! -d /rp1210 ] && getent passwd rp1210 >/dev/null; then
+        deluser --system rp1210 >/dev/null 2>&1 || true
+        delgroup --system rp1210 >/dev/null 2>&1 || true
+    fi
 fi
 exit 0

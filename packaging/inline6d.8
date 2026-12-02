@@ -1,0 +1,64 @@
+.TH INLINE6D 8 "December 2026" "linux-rp1210" "System Administration"
+.SH NAME
+inline6d \- Cummins INLINE 6 daemon: RP1210 API and SocketCAN interface
+.SH SYNOPSIS
+.B inline6d
+[\fB\-\-iface\fR \fIIFACE\fR] [\fB\-\-channel\fR 1|2] [\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-socket\-mode\fR \fIMODE\fR]
+[\fB\-\-autobaud\-timeout\fR \fIMS\fR] [\fB\-\-baud\fR 250|500] [\fB\-\-backend\fR auto|pyusb|libusb]
+.SH DESCRIPTION
+Owns the Cummins INLINE 6 (USB 0afe:0004) and shares its CAN channels between
+.IP \(bu 2
+RP1210 programs, through \fI/rp1210/so/inline6.so\fR (RP1210 device 1, protocol \fBCAN\fR), which talks to
+the daemon over the Unix socket \fI/run/inline6/rp1210.sock\fR;
+.IP \(bu 2
+the SocketCAN interface \fIIFACE\fR (a vcan, default \fBinline6\fR) for candump, SavvyCAN, python-can etc.
+.PP
+Frames sent by one client are seen by the others, as on a real bus. The adapter can be plugged in and
+out while the daemon runs; RP1210 clients get error 142 while it is missing and keep their connection.
+.PP
+The packaged \fBinline6d.service\fR runs it as user \fBrp1210\fR; settings are in \fI/etc/default/inline6d\fR.
+The library follows the non-Windows addendum of RP1210E. Phase 1 supports the CAN protocol only.
+.SH OPTIONS
+.TP
+.B \-\-iface IFACE
+SocketCAN interface to bridge; empty for none.
+.TP
+.B \-\-channel 1|2
+Channel bridged to \fIIFACE\fR: CAN1 (J1939, 9-pin Deutsch pins C/D; default) or CAN2.
+.TP
+.B \-\-socket PATH
+RP1210 socket (default \fI/run/inline6/rp1210.sock\fR, or \fB$INLINE6_SOCKET\fR).
+.TP
+.B \-\-socket\-mode MODE
+Permissions of the socket, octal (default 0666; 0660 limits it to root and the rp1210 group).
+.TP
+.B \-\-autobaud\-timeout MS
+How long a \fBCAN:Baud=Auto\fR connect waits for the adapter to detect the bit rate (default 3000).
+.TP
+.B \-\-baud 250|500
+Ask the adapter for a fixed rate on the bridged channel (experimental; default auto-detect).
+.TP
+.B \-\-backend auto|pyusb|libusb
+USB access through pyusb or the built-in libusb-1.0 backend.
+.SH FILES
+.TP
+.I /rp1210/rp121032.ini
+List of installed RP1210 implementations (\fBinline6\fR is added on install).
+.TP
+.I /rp1210/inline6.ini
+Vendor INI.
+.TP
+.I /rp1210/so/inline6.so
+RP1210 shared library.
+.SH ENVIRONMENT
+.TP
+.B INLINE6_SOCKET
+Socket path used by the daemon and by inline6.so.
+.SH SEE ALSO
+.BR rp1210-test (1),
+.BR inline6-can (1),
+.BR candump (1)
+.PP
+https://github.com/UncleAndy123/linux_rp1210
+.PP
+Not affiliated with or endorsed by Cummins Inc. or TMC.

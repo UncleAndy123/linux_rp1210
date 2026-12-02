@@ -1,0 +1,4 @@
+#!/usr/bin/python3
+import sys
+from inline6can.daemon import main
+sys.exit(main())

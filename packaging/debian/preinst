@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+# 0.2.0: inline6-can.service + /etc/default/inline6-can were replaced by inline6d.service + /etc/default/inline6d
+if [ "$1" = "upgrade" ] && [ -d /run/systemd/system ]; then
+    systemctl stop inline6-can.service >/dev/null 2>&1 || true
+fi
+if [ "$1" = "upgrade" ] && [ -f /etc/default/inline6-can ] && [ ! -e /etc/default/inline6d ]; then
+    cp -p /etc/default/inline6-can /etc/default/inline6d.from-inline6-can || true
+fi
+dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
+exit 0
