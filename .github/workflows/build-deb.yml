@@ -59,6 +59,8 @@ jobs:
       - name: Install and smoke test
         run: |
           sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
+          # libusb-1.0-0 is already installed here, which satisfies "python3-usb | libusb-1.0-0" by itself
+          sudo apt-get install -y -q python3-usb
           python3 -c "import usb; print('pyusb', usb.__version__)"
           cd /
           inline6-can --version
