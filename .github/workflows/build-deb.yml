@@ -48,7 +48,7 @@ jobs:
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
           echo "version=$(python3 -c 'import inline6can; print(inline6can.__version__)')" >> "$GITHUB_OUTPUT"
           dpkg-deb -I "$deb"
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu >/dev/null
           arm=$(ARCH=arm64 CC=aarch64-linux-gnu-gcc STRIP=aarch64-linux-gnu-strip packaging/build-deb.sh | tail -1)
           echo "arm=$arm" >> "$GITHUB_OUTPUT"
           dpkg-deb --fsys-tarfile "$arm" | tar -xO ./rp1210/so/inline6.so | file - | grep -q aarch64
