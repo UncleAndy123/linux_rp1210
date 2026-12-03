@@ -17,7 +17,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from fake_adapter import FakeAdapter, FIXTURE, TCU, TCU_FEDA   # noqa: E402
 from lrp1210 import daemon as D                      # noqa: E402
-from lrp1210.adapter import Adapter                   # noqa: E402
+from lrp1210 import adapter_api as A                  # noqa: E402
+from lrp1210.adapters.inline6 import InlineSix        # noqa: E402
 
 SO = os.path.join(ROOT, "rp1210", "lrp1210.so")
 CLIENT = os.path.join(ROOT, "rp1210", "rp1210-test")
@@ -39,19 +40,23 @@ adapters = []
 plugged = [True]
 
 
-def factory():
+def factory(events):
+    """Device 1: the built-in INLINE 6 adapter layer on a simulated USB device."""
     if not plugged[0]:
-        raise D.NotFound("unplugged")
+        raise A.NotFound("unplugged")
     fake = FakeAdapter(rx_every=0)
     adapters.append(fake)
-    return Adapter(dev=fake, log=lambda m: None)
+    return InlineSix({}, events, dev=fake)
 
 
 D.log = lambda m: None
-hub = D.Hub(autobaud_timeout_ms=600, dev_factory=factory)
+hub = D.Hub(1, factory, autobaud_timeout_ms=600)
+hub.plugin_class = InlineSix
+reg = D.Registry()
+reg.add(hub)
 stopped = threading.Event()
-for target, args in ((hub.device_loop, (stopped.is_set,)), (hub.broadcast_loop, (stopped.is_set,)),
-                     (D.serve_ipc, (hub, SOCK, 0o666, stopped.is_set))):
+for target, args in ((hub.device_loop, (stopped.is_set,)), (reg.broadcast_loop, (stopped.is_set,)),
+                     (D.serve_ipc, (reg, SOCK, 0o666, stopped.is_set))):
     threading.Thread(target=target, args=args, daemon=True).start()
 end = time.time() + 5
 while not (hub.ready and os.path.exists(SOCK)) and time.time() < end:
@@ -466,6 +471,70 @@ if os.path.exists(CLIENT):
     check(r.returncode == 0 and "claimed J1939 address F9" in out and "PGN 0FEDA  SA 03  DA F9  [66]" in out,
           f"rp1210-test J1939: claim, request, 66-byte reply:\n{out}{r.stderr}")
 
+# --- adapter layers dropped into a folder become RP1210 devices ---------------------------------------------------------
+import shutil  # noqa: E402
+pdir = os.path.join(tmp, "adapters")
+os.makedirs(pdir)
+cfg, state, ini = (os.path.join(tmp, n) for n in ("adapters.conf", "device-ids", "lrp1210.ini"))
+with open(cfg, "w") as f:
+    f.write("[inline6]\nenabled = no\n\n[demo]\nheartbeat_ms = 50\nnonsense = 1\n")
+os.environ.update(RP1210D_ADAPTER_PATH=pdir, RP1210D_CONFIG=cfg, RP1210D_STATE=state, RP1210D_VENDOR_INI=ini)
+mgr = D.Manager(reg, stopped.is_set, 600, quiet=True)
+mgr.scan()
+check(set(reg.hubs) == {1}, f"empty folder, built-in disabled: only the test device {set(reg.hubs)}")
+shutil.copy(os.path.join(ROOT, "examples", "adapters", "demo.py"), pdir)
+check(mgr.scan() and 2 in reg.hubs, "demo.py dropped in the folder -> device 2")
+check(any("nonsense" in m for m in mgr.reported_msgs), "unknown option reported")
+text = open(ini).read()
+check("[DeviceInformation2]" in text and "DeviceDescription=Demo adapter (simulated bus)" in text and
+      "Devices=2" in text and "J1939FormatsSupported=1,2" in text, f"vendor INI written:\n{text}")
+check("demo = 2" in open(state).read(), "device ID remembered")
+end = time.time() + 3
+while not reg.hubs[2].ready and time.time() < end:
+    time.sleep(0.05)
+check(connect("CAN", dev=3) == 134, "unknown device 3 -> 134")
+check(connect("CAN:Baud=500", dev=2) == 454, "500k on the 250k demo bus -> 454")
+d2 = connect("J1939", dev=2)
+check(0 <= d2 <= 127, f"J1939 client on device 2 ({d2})")
+cmd(d2, 3)
+check(cmd(d2, 19, bytes([0x00]) + NAME + b"\x00")[0] == 146, "demo: address 00 is the ECU's -> 146")
+check(cmd(d2, 19, bytes([0xF9]) + NAME + b"\x00")[0] == 0, "demo: claim F9")
+jsend(d2, j1939_msg(0xEA00, 6, 0xF9, 0x00, b"\xDA\xFE\x00"))
+got = [jparse(m) for m in jread_all(d2, 0.5)]
+check(any(g[0] == 0xFEDA and g[2] == 0xF9 and g[3].startswith(b"\x01DEMO") for g in got), "demo ECU answers FEDA")
+check(any(g[0] == 0xF004 for g in got), "demo ECU heartbeat (EEC1) as J1939")
+check(jsend(d2, j1939_msg(0xEF00, 6, 0xF9, 0x55, b"\x00" * 20), block=1) == 159, "demo: RTS/CTS to nobody -> 159")
+buf = ctypes.create_string_buffer(256)
+check(L.RP1210_GetHardwareStatusEx(d2, buf) == 0 and buf.raw[2] == 1 and struct.unpack("<I", buf.raw[65:69])[0] == 250000,
+      "device 2 hardware status: 1 channel, 250k")
+c9 = connect("CAN", dev=2)
+cmd(c9, 3)
+got = read_all(c9, 0.3)
+check(any(m[5:9] == struct.pack(">I", 0x0CF00400) for m in got), "CAN client on device 2 gets the heartbeat")
+check(connect("CAN") >= 0 and True, "device 1 still serves clients")
+L.RP1210_ClientDisconnect(c9)
+r = subprocess.run([sys.executable, "-m", "lrp1210.admin", "list"], capture_output=True, text=True, cwd=ROOT,
+                   env=dict(os.environ))
+check("device 2   demo" in r.stdout and "inline6" not in r.stdout.split("not used")[0], f"rp1210-adapter list:\n{r.stdout}")
+os.remove(os.path.join(pdir, "demo.py"))
+check(mgr.scan() and 2 not in reg.hubs, "plugin removed -> device 2 gone")
+time.sleep(0.2)
+n = 1
+for _ in range(1000):
+    n = read(d2)[0]
+    if n <= 0:
+        break
+check(n == -142, f"its client gets 142 after the queued messages ({n})")
+check("[DeviceInformation2]" not in open(ini).read(), "INI updated")
+with open(os.path.join(pdir, "broken.py"), "w") as f:
+    f.write("API_VERSION = 1\nimport nonexistent_module_xyz\n")
+shutil.copy(os.path.join(ROOT, "examples", "adapters", "demo.py"), pdir)
+mgr.scan()
+check(2 in reg.hubs and any("broken" in m for m in mgr.reported_msgs), "demo back as device 2; broken plugin reported, not fatal")
+mgr.stop = lambda: True
+for k in [k for k in mgr.managed]:
+    reg.remove(k)
+
 # --- no daemon: connect fails cleanly ----------------------------------------------------------------------------------
 code = ("import ctypes,sys; L=ctypes.CDLL(sys.argv[1]); f=L.RP1210_ClientConnect; f.restype=ctypes.c_short;"
         "f.argtypes=[ctypes.c_ulong,ctypes.c_short,ctypes.c_char_p,ctypes.c_int,ctypes.c_int,ctypes.c_short];"
@@ -497,6 +566,35 @@ if os.path.exists(f"/sys/class/net/{vcan}"):
     check(f == (True, 0x18FFE0E0, b"\x55" * 8), "bus frame appears on the interface")
     L.RP1210_ClientDisconnect(c)
     print(f"SocketCAN bridge on {vcan}: ok")
+    # the built-in socketcan adapter layer serving the same interface as RP1210 device 5
+    from lrp1210.adapters.socketcan import SocketCanAdapter
+    h5 = D.Hub(5, lambda ev: SocketCanAdapter({"interface": vcan, "bitrate": "250000"}, ev), 600)
+    reg.add(h5)
+    threading.Thread(target=h5.device_loop, args=(stopped.is_set,), daemon=True).start()
+    end = time.time() + 3
+    while not h5.ready and time.time() < end:
+        time.sleep(0.05)
+    c5 = connect("CAN:Baud=250", dev=5)
+    check(0 <= c5 <= 127, f"socketcan adapter layer on {vcan} as device 5 ({c5})")
+    cmd(c5, 3)
+    s.send(SC.to_socketcan(True, 0x18FEF155, b"\x55" * 8))
+    got = read_all(c5)
+    check(any(m[5:9] == struct.pack(">I", 0x18FEF155) for m in got), "device 5 receives from the interface")
+    send(c5, ext_msg(0x18FEF166, b"\x66" * 8))
+    seen = []
+    end = time.time() + 1
+    while time.time() < end and 0x18FEF166 not in seen:
+        try:
+            f = SC.from_socketcan(s.recv(16))
+            seen.append(f[1] if f else None)
+        except socket.timeout:
+            break
+    check(0x18FEF166 in seen, "device 5 sends to the interface")
+    rc, out = cmd(c5, 45, b"", 17)
+    check(out[:17].rstrip(b"\0") == b"250000", "device 5 speed from the bitrate option")
+    L.RP1210_ClientDisconnect(c5)
+    reg.remove(5)
+    print(f"socketcan adapter layer on {vcan}: ok")
 else:
     print(f"(no {vcan}: SocketCAN bridge test skipped)")
 

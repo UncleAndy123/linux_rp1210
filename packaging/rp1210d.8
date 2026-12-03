@@ -1,31 +1,29 @@
 .TH RP1210D 8 "December 2026" "linux-rp1210" "System Administration"
 .SH NAME
-rp1210d \- Linux RP1210 daemon: RP1210 API (CAN, J1939) and SocketCAN interface for the Cummins INLINE 6
+rp1210d \- Linux RP1210 daemon: RP1210 API (CAN, J1939) and SocketCAN for the adapters it finds
 .SH SYNOPSIS
 .B rp1210d
-[\fB\-\-iface\fR \fIIFACE\fR] [\fB\-\-channel\fR 1|2] [\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-socket\-mode\fR \fIMODE\fR]
-[\fB\-\-autobaud\-timeout\fR \fIMS\fR] [\fB\-\-baud\fR 250|500] [\fB\-\-backend\fR auto|pyusb|libusb]
+[\fB\-\-socket\fR \fIPATH\fR] [\fB\-\-socket\-mode\fR \fIMODE\fR] [\fB\-\-autobaud\-timeout\fR \fIMS\fR]
+[\fB\-\-adapter\-path\fR \fIDIRS\fR] [\fB\-\-rescan\fR \fISECONDS\fR] [\fB\-\-prepare\fR]
 .SH DESCRIPTION
-Owns the Cummins INLINE 6 (USB 0afe:0004) and shares its CAN channels between
+Every adapter layer (plugin) it finds becomes an RP1210 device of the \fBlrp1210\fR implementation:
+the built-in Cummins INLINE 6 (device 1), and any plugin copied to \fI/usr/local/lib/rp1210d/adapters/\fR or
+installed by a package in \fI/usr/lib/rp1210d/adapters/\fR. New, changed and removed plugins are picked up
+while it runs; \fBrp1210-adapter list\fR shows the devices. Each device is shared between
 .IP \(bu 2
-RP1210 programs, through \fI/rp1210/so/lrp1210.so\fR (RP1210 device 1, protocols \fBCAN\fR and \fBJ1939\fR), which talks to
-the daemon over the Unix socket \fI/run/rp1210d/api.sock\fR;
+RP1210 programs, through \fI/rp1210/so/lrp1210.so\fR (protocols \fBCAN\fR and, if the adapter does it,
+\fBJ1939\fR), which talks to the daemon over the Unix socket \fI/run/rp1210d/api.sock\fR;
 .IP \(bu 2
-the SocketCAN interface \fIIFACE\fR (a vcan, default \fBrp1210can0\fR) for candump, SavvyCAN, python-can etc.
+optionally a SocketCAN interface (\fBsocketcan =\fR in \fI/etc/rp1210d/adapters.conf\fR; the INLINE 6 uses
+\fBrp1210can0\fR) for candump, SavvyCAN, python-can etc.
 .PP
-Frames sent by one client are seen by the others, as on a real bus. The adapter can be plugged in and
-out while the daemon runs; RP1210 clients get error 142 while it is missing and keep their connection.
+Frames sent by one client are seen by the others, as on a real bus. Adapters can be plugged in and out
+while the daemon runs; RP1210 clients get error 142 while one is missing and keep their connection.
 .PP
-The packaged \fBrp1210d.service\fR runs it as user \fBrp1210\fR; settings are in \fI/etc/default/rp1210d\fR.
-The library follows the non-Windows addendum of RP1210E. For J1939 the adapter runs in its J1939 mode: it
-claims addresses (Protect_J1939_Address) and does BAM and RTS/CTS transport and reassembly itself.
+The packaged \fBrp1210d.service\fR runs it as user \fBrp1210\fR, after \fBrp1210d \-\-prepare\fR as root.
+Daemon options are in \fI/etc/default/rp1210d\fR. The library follows the non-Windows addendum of RP1210E.
+Writing an adapter layer: \fI/usr/share/doc/linux-rp1210/ADAPTER-SPEC.md\fR.
 .SH OPTIONS
-.TP
-.B \-\-iface IFACE
-SocketCAN interface to bridge; empty for none.
-.TP
-.B \-\-channel 1|2
-Channel bridged to \fIIFACE\fR: CAN1 (J1939, 9-pin Deutsch pins C/D; default) or CAN2.
 .TP
 .B \-\-socket PATH
 RP1210 socket (default \fI/run/rp1210d/api.sock\fR, or \fB$LRP1210_SOCKET\fR).
@@ -36,18 +34,31 @@ Permissions of the socket, octal (default 0666; 0660 limits it to root and the r
 .B \-\-autobaud\-timeout MS
 How long a \fBBaud=Auto\fR connect waits for the adapter to detect the bit rate (default 3000).
 .TP
-.B \-\-baud 250|500
-Ask the adapter for a fixed rate on the bridged channel (experimental; default auto-detect).
+.B \-\-adapter\-path DIRS
+Extra folders with adapter layers, searched first (colon-separated; also \fB$RP1210D_ADAPTER_PATH\fR).
 .TP
-.B \-\-backend auto|pyusb|libusb
-USB access through pyusb or the built-in libusb-1.0 backend.
+.B \-\-rescan SECONDS
+How often to look for new, changed or removed adapter layers (default 3).
+.TP
+.B \-\-prepare
+As root, before the daemon starts: give device IDs, write \fI/rp1210/lrp1210.ini\fR, create missing vcan
+interfaces, then exit.
 .SH FILES
+.TP
+.I /etc/rp1210d/adapters.conf
+Optional per-adapter settings: device ID, description, SocketCAN bridge, adapter options, enabled.
+.TP
+.I /usr/local/lib/rp1210d/adapters/, /usr/lib/rp1210d/adapters/
+Adapter layers (plugins).
+.TP
+.I /var/lib/rp1210d/device-ids
+Device IDs already given out.
 .TP
 .I /rp1210/rp121032.ini
 List of installed RP1210 implementations (\fBlrp1210\fR is added on install).
 .TP
 .I /rp1210/lrp1210.ini
-Vendor INI.
+Vendor INI, generated from the devices.
 .TP
 .I /rp1210/so/lrp1210.so
 RP1210 shared library.
@@ -55,7 +66,11 @@ RP1210 shared library.
 .TP
 .B LRP1210_SOCKET
 Socket path used by the daemon and by lrp1210.so.
+.TP
+.B RP1210D_CONFIG, RP1210D_STATE, RP1210D_VENDOR_INI, RP1210D_ADAPTER_PATH
+Other locations for the files above (for testing).
 .SH SEE ALSO
+.BR rp1210-adapter (1),
 .BR rp1210-test (1),
 .BR rp1210-can (1),
 .BR candump (1)

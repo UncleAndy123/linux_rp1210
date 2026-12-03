@@ -1,0 +1,37 @@
+.TH RP1210-ADAPTER 1 "December 2026" "linux-rp1210" "User Commands"
+.SH NAME
+rp1210-adapter \- list rp1210d's adapter layers (RP1210 devices) and check new ones
+.SH SYNOPSIS
+.B rp1210-adapter list
+[\fB\-v\fR]
+.br
+.B rp1210-adapter check
+\fIFILE.py\fR|\fIFOLDER\fR
+.SH DESCRIPTION
+An adapter layer (plugin) lets \fBrp1210d\fR(8) use one kind of hardware. Every adapter layer found in
+\fI/usr/local/lib/rp1210d/adapters/\fR (copy files there) or \fI/usr/lib/rp1210d/adapters/\fR (installed by
+packages) becomes an RP1210 device of the \fBlrp1210\fR implementation by itself, within a few seconds and
+without a restart. Removing the file removes the device.
+.TP
+.B list
+Shows the RP1210 device IDs, their adapter layers, protocols, channels and bit rates, and adapter layers
+that aren't used and why. \fB\-v\fR adds files, options and folders.
+.TP
+.B check
+Checks a plugin file (or package folder) against the adapter API before you install it, and prints the
+command to install it.
+.SH FILES
+.TP
+.I /etc/rp1210d/adapters.conf
+Optional per-adapter settings: device ID, SocketCAN bridge, adapter options, or \fBenabled = no\fR.
+.TP
+.I /var/lib/rp1210d/device-ids
+Device IDs already given out (kept so they don't change).
+.TP
+.I /rp1210/lrp1210.ini
+Vendor INI, generated from the devices.
+.SH SEE ALSO
+.BR rp1210d (8),
+.BR rp1210-test (1);
+the adapter API: \fI/usr/share/doc/linux-rp1210/ADAPTER-SPEC.md\fR, example
+\fI/usr/share/linux-rp1210/examples/adapters/demo.py\fR

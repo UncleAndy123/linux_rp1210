@@ -5,7 +5,7 @@
  *   rp1210-test [-n lrp1210] [-p CAN:Baud=Auto] [-t 5] [-x 18EAFF00#00EE00]
  *   rp1210-test -p J1939 -a F9 -x 18EA03F9#DAFE00   claim F9, request software ID from 03
  *
- * Loads /rp1210/so/<name>.so with dlopen(), connects to device 1, prints versions and status, sets all
+ * Loads /rp1210/so/<name>.so with dlopen(), connects to device 1 (or -d N), prints versions and status, sets all
  * filters to pass, optionally sends one frame (with echo on), then prints received frames for -t seconds.
  *
  * Copyright 2026 UncleAndy123. GPL-3.0-or-later.
@@ -101,17 +101,19 @@ static int list_implementations(void) {
 
 int main(int argc, char **argv) {
     const char *name = "lrp1210", *proto = "CAN:Baud=Auto", *tx = NULL;
-    int seconds = 5, opt, claim = -1;
-    while ((opt = getopt(argc, argv, "a:ln:p:t:x:h")) != -1) {
+    int seconds = 5, opt, claim = -1, device = 1;
+    while ((opt = getopt(argc, argv, "a:d:ln:p:t:x:h")) != -1) {
         switch (opt) {
         case 'a': claim = (int)strtol(optarg, NULL, 16); break;
+        case 'd': device = atoi(optarg); break;
         case 'l': return list_implementations();
         case 'n': name = optarg; break;
         case 'p': proto = optarg; break;
         case 't': seconds = atoi(optarg); break;
         case 'x': tx = optarg; break;
         default:
-            fprintf(stderr, "usage: %s [-l] [-n name|path.so] [-p protocol] [-t seconds] [-x ID#HEXDATA] [-a ADDR]\n"
+            fprintf(stderr, "usage: %s [-l] [-n name|path.so] [-d device] [-p protocol] [-t seconds] [-x ID#HEXDATA] [-a ADDR]\n"
+                            "  -d RP1210 device ID (default 1; rp1210-adapter list shows them)\n"
                             "  -p J1939 (or J1939:Baud=Auto) for J1939 mode; -a claims a J1939 address (hex);\n"
                             "  in J1939 mode -x takes a 29-bit ID and up to 1785 data bytes, e.g. 18EA03F9#DAFE00\n",
                     argv[0]);
@@ -144,9 +146,9 @@ int main(int argc, char **argv) {
     pVersion(&a, &b, &c, &d);
     printf("library %c.%c, RP1210 API %c.%c\n", a, b, c, d);
 
-    short cid = pConnect(0, 1, proto, 0, 0, 0);
+    short cid = pConnect(0, (short)device, proto, 0, 0, 0);
     if (cid < 0 || cid > 127) { show_error("RP1210_ClientConnect", cid); return 1; }
-    printf("connected \"%s\" as client %d\n", proto, cid);
+    printf("connected \"%s\" to device %d as client %d\n", proto, device, cid);
 
     char api[17], dll[17], fw[17];
     if (!pDetailed(cid, api, dll, fw)) printf("API %s, library %s, adapter firmware %s\n", api, dll, fw);

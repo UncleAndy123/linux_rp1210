@@ -13,6 +13,10 @@ class NotFound(OSError):
     pass
 
 
+class QueueFull(TimeoutError):
+    """No room in the in-flight window (frames not being acknowledged)."""
+
+
 NO_PERMISSION = ("no permission for the INLINE 6: install the udev rule (the .deb does) and replug, "
                  "or run as root")
 
@@ -98,9 +102,11 @@ class Adapter:
       on_j1939(channel_index, timestamp_ms, pgn, how, sa, da, data)       J1939 message (reassembled by the adapter)
     """
 
-    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16, backend="auto", on_j1939=None):
+    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16, backend="auto", on_j1939=None,
+                 on_lost=None):
         self.on_rx, self.log = on_rx or (lambda *a: None), log
         self.on_j1939 = on_j1939 or (lambda *a: None)
+        self.on_lost = on_lost or (lambda reason: None)
         self.pending = {}                                  # host msgid -> [Event, result] for sends that wait
         if dev is None:
             dev, self.backend = find_device(backend)
@@ -137,6 +143,10 @@ class Adapter:
         if not self.gone:
             self.gone, self.alive = True, False
             self.log(f"INLINE 6 disconnected ({e})")
+            try:
+                self.on_lost(str(e))
+            except Exception:
+                pass
 
     def _reader(self):
         while self.alive:
@@ -269,7 +279,7 @@ class Adapter:
             raise OSError("INLINE 6 disconnected")
         ok = self.inflight.acquire(timeout=timeout) if timeout else self.inflight.acquire(False)
         if not ok:
-            raise TimeoutError("INLINE 6: messages not acknowledged")
+            raise QueueFull("INLINE 6: messages not acknowledged")
         mid = self._next()
         w = None
         if wait is not None:
@@ -311,7 +321,7 @@ class Adapter:
             raise OSError("INLINE 6 disconnected")
         ok = self.inflight.acquire(timeout=timeout) if timeout else self.inflight.acquire(False)
         if not ok:
-            raise TimeoutError("INLINE 6: frames not acknowledged (bus silent, wrong channel or bit rate?)")
+            raise QueueFull("INLINE 6: frames not acknowledged (bus silent, wrong channel or bit rate?)")
         ch = self.channel if channel is None else channel - 1
         payload = bytes([0, 1 if extended else 0]) + struct.pack(">I", can_id) + bytes(data[:8])
         self._write(build(TYPE_CAN, self._next(), payload, ch))

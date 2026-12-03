@@ -11,7 +11,7 @@ if [ "$1" = "upgrade" ]; then
             systemctl disable "$u" >/dev/null 2>&1 || true
         done
     fi
-    for old in /etc/default/inline6d /etc/default/inline6-can; do
+    for old in /etc/default/inline6d /etc/default/inline6-can /etc/default/rp1210d; do
         if [ -f "$old" ]; then
             cp -p "$old" /etc/default/rp1210d.carry-over || true
             break

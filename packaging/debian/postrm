@@ -3,6 +3,7 @@ set -e
 dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
 dpkg-maintscript-helper rm_conffile /etc/default/inline6d 0.3.0~ linux-rp1210 -- "$@"
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -f /rp1210/lrp1210.ini                                   # generated; the implementation is unregistered
     if [ -d /run/systemd/system ]; then
         systemctl disable rp1210d.service >/dev/null 2>&1 || true
         systemctl daemon-reload || true
@@ -15,6 +16,9 @@ if [ "$1" = "abort-upgrade" ]; then
     rm -f /etc/default/rp1210d.carry-over
 fi
 if [ "$1" = "purge" ]; then
+    rm -rf /var/lib/rp1210d
+    rmdir /usr/local/lib/rp1210d/adapters /usr/local/lib/rp1210d 2>/dev/null || true   # only if empty
+    rmdir /etc/rp1210d 2>/dev/null || true
     # rp121032.ini and the rp1210 user stay if other RP1210 implementations are installed
     if [ -f /rp1210/rp121032.ini ] && ! grep -qi '^[ \t]*apiimplementations[ \t]*=[ \t]*[^ \t]' /rp1210/rp121032.ini; then
         rm -f /rp1210/rp121032.ini

@@ -1,19 +1,22 @@
 [Unit]
-Description=Linux RP1210 daemon: RP1210 API and SocketCAN interface for the Cummins INLINE 6
+Description=Linux RP1210 daemon (RP1210 API and SocketCAN for the adapters it finds)
 Documentation=https://github.com/UncleAndy123/linux_rp1210 man:rp1210d(8)
 
 [Service]
 Type=simple
-Environment=IFACE=rp1210can0 CHANNEL=1 OPTIONS=
+Environment=OPTIONS=
 EnvironmentFile=-/etc/default/rp1210d
-# creating the vcan needs root, the daemon itself doesn't; RP1210 still works if vcan is unavailable
-ExecStartPre=-+/usr/lib/linux-rp1210/vcan-up ${IFACE}
-ExecStart=/usr/bin/rp1210d --iface ${IFACE} --channel ${CHANNEL} --socket /run/rp1210d/api.sock $OPTIONS
+# as root: remember device IDs, write /rp1210/lrp1210.ini, create the vcan interfaces (the daemon doesn't need root)
+ExecStartPre=-+/usr/bin/rp1210d --prepare $OPTIONS
+ExecStart=/usr/bin/rp1210d $OPTIONS
 User=rp1210
 Group=rp1210
-SupplementaryGroups=plugdev
+SupplementaryGroups=plugdev dialout
 RuntimeDirectory=rp1210d
 RuntimeDirectoryMode=0755
+StateDirectory=rp1210d
+# the vendor INI is rewritten when adapter layers are added or removed
+ReadWritePaths=/rp1210
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

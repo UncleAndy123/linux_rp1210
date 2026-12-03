@@ -9,20 +9,33 @@ if [ "$1" = "configure" ]; then
     getent passwd rp1210 >/dev/null || adduser --system --ingroup rp1210 --no-create-home \
         --home /rp1210 --shell /usr/sbin/nologin --gecos "RP1210 implementations" rp1210
     adduser rp1210 plugdev >/dev/null 2>&1 || true
-    chown rp1210:rp1210 /rp1210 /rp1210/so /rp1210/lrp1210 /rp1210/so/lrp1210.so /rp1210/lrp1210.ini
+    chown rp1210:rp1210 /rp1210 /rp1210/so /rp1210/lrp1210 /rp1210/so/lrp1210.so
     chmod 775 /rp1210 /rp1210/so /rp1210/lrp1210
     chmod 555 /rp1210/so/lrp1210.so
-    chmod 664 /rp1210/lrp1210.ini
+    # drop-in folder for adapter layers (plugins); /usr/local is the admin's, so it's made here, not shipped
+    mkdir -p /usr/local/lib/rp1210d/adapters
     /usr/lib/linux-rp1210/rp1210-register remove inline6        # name used by 0.2.x
     /usr/lib/linux-rp1210/rp1210-register add lrp1210
-    # settings carried over from 0.1.x / 0.2.x; the old default interface name "inline6" becomes rp1210can0
+    # settings carried over from 0.1.x-0.3.x: the SocketCAN interface and channel move to adapters.conf
+    # ([inline6] socketcan / socketcan_channel; the old default name "inline6" becomes rp1210can0)
     if [ -f /etc/default/rp1210d.carry-over ]; then
-        grep -E '^(IFACE|CHANNEL|OPTIONS)=' /etc/default/rp1210d.carry-over | while IFS='=' read -r k v; do
-            [ "$k" = IFACE ] && [ "$v" = inline6 ] && v=rp1210can0
-            sed -i "s|^$k=.*|$k=$v|" /etc/default/rp1210d
-        done || true
+        iface=$(sed -n 's/^IFACE=//p' /etc/default/rp1210d.carry-over | tail -1 | tr -d '"')
+        chan=$(sed -n 's/^CHANNEL=//p' /etc/default/rp1210d.carry-over | tail -1 | tr -d '"')
+        [ "$iface" = inline6 ] && iface=rp1210can0
+        if [ -n "$iface" ] && [ "$iface" != rp1210can0 ]; then
+            sed -i "/^\[inline6\]/,/^\[/ s|^socketcan = .*|socketcan = $iface|" /etc/rp1210d/adapters.conf
+        fi
+        if [ -n "$chan" ] && [ "$chan" != 1 ]; then
+            sed -i "/^\[inline6\]/,/^\[/ s|^socketcan_channel = .*|socketcan_channel = $chan|" /etc/rp1210d/adapters.conf
+        fi
+        opts=$(sed -n 's/^OPTIONS=//p' /etc/default/rp1210d.carry-over | tail -1)
+        if [ -n "$opts" ] && [ "$opts" != '""' ] && grep -q '^OPTIONS=$' /etc/default/rp1210d; then
+            sed -i "s|^OPTIONS=\$|OPTIONS=$opts|" /etc/default/rp1210d     # old --backend/--baud still work here
+        fi
         rm -f /etc/default/rp1210d.carry-over
     fi
+    # device IDs and /rp1210/lrp1210.ini from the adapter layers found (the service does this at every start too)
+    /usr/bin/rp1210d --prepare >/dev/null 2>&1 || true
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl enable rp1210d.service >/dev/null 2>&1 || true

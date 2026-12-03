@@ -1,15 +1,4 @@
-# Settings for rp1210d.service (Cummins INLINE 6: RP1210 API + SocketCAN interface).
-# After editing: sudo systemctl restart rp1210d
-
-# SocketCAN interface the adapter appears as (a vcan created for it). Use it like any CAN interface:
-#   candump rp1210can0     SavvyCAN / python-can: socketcan, channel "rp1210can0"
-# RP1210 programs use /rp1210/so/lrp1210.so (device 1) whether or not this is set.
-IFACE=rp1210can0
-
-# Channel bridged to the interface: 1 = CAN1 (J1939, 9-pin Deutsch pins C/D), 2 = CAN2
-CHANNEL=1
-
-# Extra options (see: rp1210d --help). The adapter detects 250k/500k from bus traffic by itself.
-#   OPTIONS="--baud 500"            force a rate on the bridged channel (experimental)
+# Daemon options for rp1210d.service (see: rp1210d --help). After editing: sudo systemctl restart rp1210d
+# Devices, SocketCAN bridges and adapter options are in /etc/rp1210d/adapters.conf.
 #   OPTIONS="--socket-mode 0660"    only root and the rp1210 group may use the RP1210 API (default: everyone)
 OPTIONS=

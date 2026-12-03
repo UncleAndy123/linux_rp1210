@@ -72,7 +72,7 @@ jobs:
           sudo rm /etc/apt/preferences.d/no-universe
           sudo apt-get purge -y -q linux-rp1210
 
-      - name: Upgrade from 0.2.1 (old names), install and smoke test
+      - name: Upgrade from 0.2.1 (old names), install, plugins and smoke test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -81,7 +81,7 @@ jobs:
           echo 'OPTIONS="--backend libusb"' | sudo tee -a /etc/default/inline6d
           sudo sed -i 's/^APIImplementations=.*/APIImplementations=OTHERVND,inline6/' /rp1210/rp121032.ini
           sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
-          grep -q -- '--backend libusb' /etc/default/rp1210d && grep -qx 'IFACE=rp1210can0' /etc/default/rp1210d
+          grep -q -- '--backend libusb' /etc/default/rp1210d && grep -qx 'socketcan = rp1210can0' /etc/rp1210d/adapters.conf
           [ ! -e /usr/lib/systemd/system/inline6d.service ] && [ ! -e /rp1210/so/inline6.so ] && [ ! -e /etc/default/inline6d ]
           ! systemctl is-enabled inline6d.service 2>/dev/null
           grep -qx 'APIImplementations=OTHERVND,lrp1210' /rp1210/rp121032.ini
@@ -104,13 +104,25 @@ jobs:
           sudo journalctl -u rp1210d --no-pager | tail -5
           test -S /run/rp1210d/api.sock
           rp1210-test -l | tee /tmp/l && grep -q '^lrp1210 ' /tmp/l
+          rp1210-adapter list -v | tee /tmp/a && grep -q '^device 1   inline6' /tmp/a
+          grep -q '^\[DeviceInformation1\]' /rp1210/lrp1210.ini
+          # drop-in plugin: becomes device 2 by itself, works end to end, and goes away when removed
+          sudo cp /usr/share/linux-rp1210/examples/adapters/demo.py /usr/local/lib/rp1210d/adapters/
+          for i in $(seq 20); do grep -q '^\[DeviceInformation2\]' /rp1210/lrp1210.ini && break; sleep 0.5; done
+          rp1210-adapter list | tee /tmp/a && grep -q '^device 2   demo' /tmp/a
+          rp1210-test -d 2 -p J1939 -a F9 -x 18EA00F9#DAFE00 -t 1 | tee /tmp/r && grep -q 'PGN 0FEDA  SA 00  DA F9' /tmp/r
+          sudo rm /usr/local/lib/rp1210d/adapters/demo.py
+          for i in $(seq 20); do grep -q '^\[DeviceInformation2\]' /rp1210/lrp1210.ini || break; sleep 0.5; done
+          ! grep -q '^\[DeviceInformation2\]' /rp1210/lrp1210.ini
+          sudo journalctl -u rp1210d --no-pager | tail -8
           for p in CAN J1939; do
             set +e; rp1210-test -p $p -t 1 > /tmp/r 2>&1; rc=$?; set -e; cat /tmp/r
             [ "$rc" = 1 ] && grep -q "error 142" /tmp/r
           done
           if lsmod | grep -q '^vcan'; then ip -details link show rp1210can0; fi
           sudo apt-get purge -y -q linux-rp1210
-          [ ! -e /usr/bin/rp1210d ] && [ ! -e /etc/default/rp1210d ] && [ ! -e /rp1210/so ]
+          [ ! -e /usr/bin/rp1210d ] && [ ! -e /etc/default/rp1210d ] && [ ! -e /rp1210/so ] && [ ! -e /rp1210/lrp1210.ini ]
+          [ ! -e /var/lib/rp1210d ] && [ ! -e /etc/rp1210d ]
           grep -qx 'APIImplementations=OTHERVND' /rp1210/rp121032.ini
 
       - uses: actions/upload-artifact@v4
@@ -130,5 +142,5 @@ jobs:
           else
             gh release create "$tag" "${{ steps.build.outputs.deb }}" "${{ steps.build.outputs.arm }}" --target "$GITHUB_SHA" \
               --title "linux-rp1210 $VERSION" \
-              --notes "Install: \`sudo apt install ./linux-rp1210_${VERSION}_amd64.deb\` (arm64 for Raspberry Pi etc.), then plug in the INLINE 6. RP1210 programs: implementation \`lrp1210\` (\`/rp1210/so/lrp1210.so\`), device 1, protocols CAN and J1939. SocketCAN: interface \`rp1210can0\`. See the README."
+              --notes "Install: \`sudo apt install ./linux-rp1210_${VERSION}_amd64.deb\` (arm64 for Raspberry Pi etc.), then plug in the INLINE 6. RP1210 programs: implementation \`lrp1210\` (\`/rp1210/so/lrp1210.so\`), device 1, protocols CAN and J1939. SocketCAN: interface \`rp1210can0\`. Other adapters: drop an adapter layer into /usr/local/lib/rp1210d/adapters/ (docs/ADAPTER-SPEC.md). See the README."
           fi
