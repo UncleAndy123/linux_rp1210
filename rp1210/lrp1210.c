@@ -1,10 +1,10 @@
 /*
- * inline6.so - RP1210 API for the Cummins INLINE 6 on Linux (talks to the inline6d daemon).
+ * lrp1210.so - RP1210 API for the Cummins INLINE 6 on Linux (talks to the rp1210d daemon).
  *
  * The daemon owns the adapter; this library is a thin client. Received frames are pushed by the daemon
  * into per-client queues here, so RP1210_ReadMessage() is a local operation (blocking reads included).
  * Requests (connect, send, commands, status) are synchronous round trips over a Unix socket.
- * Wire format: see inline6can/ipc.py.
+ * Wire format: see lrp1210/ipc.py.
  *
  * Copyright 2026 UncleAndy123. GPL-3.0-or-later.
  */
@@ -23,10 +23,10 @@
 #include "rp1210.h"
 
 #define EXPORT __attribute__((visibility("default")))
-#ifndef INLINE6_VERSION
-#define INLINE6_VERSION "0.0.0"
+#ifndef LRP1210_VERSION
+#define LRP1210_VERSION "0.0.0"
 #endif
-#define DEFAULT_SOCKET "/run/inline6/rp1210.sock"
+#define DEFAULT_SOCKET "/run/rp1210d/api.sock"
 #define MAX_CLIENTS 128
 
 enum { T_CONNECT = 1, T_DISCONNECT, T_SEND, T_COMMAND, T_HWSTATUS, T_VERSION };
@@ -186,7 +186,7 @@ static void *reader(void *arg) {
 /* caller holds mu */
 static int ensure_connected(void) {
     if (sock >= 0) return 0;
-    const char *path = getenv("INLINE6_SOCKET");
+    const char *path = getenv("LRP1210_SOCKET");
     if (!path || !*path) path = DEFAULT_SOCKET;
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
@@ -195,7 +195,7 @@ static int ensure_connected(void) {
     a.sun_family = AF_UNIX;
     snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
     if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-        snprintf(last_detail, sizeof last_detail, "cannot reach inline6d at %s (%s): is the service running?",
+        snprintf(last_detail, sizeof last_detail, "cannot reach rp1210d at %s (%s): is the service running?",
                  path, strerror(errno));
         close(fd);
         return -1;
@@ -256,7 +256,7 @@ static int request(int typ, int cid, const unsigned char *payload, size_t plen, 
         if (pthread_cond_timedwait(&reply_cv, &mu, &ts) == ETIMEDOUT) {
             q.done = 1;
             q.rc = ERR_HARDWARE_NOT_RESPONDING;
-            snprintf(last_detail, sizeof last_detail, "inline6d did not answer in time");
+            snprintf(last_detail, sizeof last_detail, "rp1210d did not answer in time");
         }
     }
     pending[slot] = NULL;
@@ -336,7 +336,6 @@ EXPORT short RP1210_ClientDisconnect(short nClientID) {
 EXPORT short RP1210_SendMessage(short nClientID, U8 *fpchClientMessage, short nMessageSize, short nNotifyStatusOnTx,
                                 short nBlockOnSend) {
     (void)nNotifyStatusOnTx;
-    (void)nBlockOnSend;                     /* always non-blocking */
     pthread_mutex_lock(&mu);
     int e = check_client(nClientID);
     int lost = e ? 0 : clients[nClientID].lost;
@@ -344,7 +343,14 @@ EXPORT short RP1210_SendMessage(short nClientID, U8 *fpchClientMessage, short nM
     if (e) return (short)e;
     if (lost) return (short)lost;
     if (!fpchClientMessage || nMessageSize <= 0) return ERR_INVALID_COMMAND;
-    return (short)request(T_SEND, nClientID, fpchClientMessage, (size_t)nMessageSize, NULL, 0, NULL, 5000);
+    /* flags byte, then the message. Blocking J1939 multi-packet sends wait for the adapter's transport result. */
+    unsigned char *p = malloc(1 + (size_t)nMessageSize);
+    if (!p) return ERR_NOT_ENOUGH_MEMORY;
+    p[0] = nBlockOnSend ? 0x01 : 0x00;
+    memcpy(p + 1, fpchClientMessage, (size_t)nMessageSize);
+    int rc = request(T_SEND, nClientID, p, 1 + (size_t)nMessageSize, NULL, 0, NULL, nBlockOnSend ? 120000 : 5000);
+    free(p);
+    return (short)rc;
 }
 
 EXPORT short RP1210_ReadMessage(short nClientID, U8 *fpchAPIMessage, short nBufferSize, short nBlockOnRead) {
@@ -425,15 +431,16 @@ EXPORT short RP1210_SendCommand(short nCommandNumber, short nClientID, U8 *fpchC
     if (!p) return ERR_NOT_ENOUGH_MEMORY;
     put_u16(p, (unsigned)nCommandNumber);
     if (size) memcpy(p + 2, buf, (size_t)size);
-    unsigned char out[1024];
+    static __thread unsigned char out[4096];
     size_t out_len = 0;
-    int rc = request(T_COMMAND, nClientID, p, 2 + (size_t)size, out, sizeof out, &out_len, 5000);
+    int rc = request(T_COMMAND, nClientID, p, 2 + (size_t)size, out, sizeof out, &out_len, 10000);
     free(p);
     if (fpchClientCommand && out_len) {
         size_t n = out_len;
         /* commands whose reply is defined by the spec write their full result; others stay in the buffer */
         if (nCommandNumber != RP1210_Get_Protocol_Connection_Speed && nCommandNumber != RP1210_Get_Wireless_State &&
-            nCommandNumber != RP1210_Set_Broadcast_For_CAN && n > (size_t)size)
+            nCommandNumber != RP1210_Set_Broadcast_For_CAN && nCommandNumber != RP1210_Set_Broadcast_For_J1939 &&
+            n > (size_t)size)
             n = (size_t)size;
         memcpy(fpchClientCommand, out, n);
     }
@@ -448,7 +455,7 @@ EXPORT short RP1210_SendCommand(short nCommandNumber, short nClientID, U8 *fpchC
 EXPORT void RP1210_ReadVersion(char *fpchDLLMajorVersion, char *fpchDLLMinorVersion, char *fpchAPIMajorVersion,
                                char *fpchAPIMinorVersion) {
     /* one character each: library version, then the RP1210 revision followed (E = "6", "0") */
-    const char *v = INLINE6_VERSION;
+    const char *v = LRP1210_VERSION;
     const char *dot = strchr(v, '.');
     if (fpchDLLMajorVersion) *fpchDLLMajorVersion = v[0];
     if (fpchDLLMinorVersion) *fpchDLLMinorVersion = dot && dot[1] ? dot[1] : '0';
@@ -471,8 +478,8 @@ EXPORT short RP1210_ReadDetailedVersion(short nClientID, char *fpchAPIVersionInf
     size_t n = 0;
     int rc = request(T_VERSION, nClientID, NULL, 0, (unsigned char *)fw, 16, &n, 5000);
     fw[n < 16 ? n : 16] = 0;
-    copy16(fpchAPIVersionInfo, INLINE6_VERSION);
-    copy16(fpchDLLVersionInfo, INLINE6_VERSION);
+    copy16(fpchAPIVersionInfo, LRP1210_VERSION);
+    copy16(fpchDLLVersionInfo, LRP1210_VERSION);
     copy16(fpchFWVersionInfo, rc == 0 ? fw : "");
     return (short)rc;
 }
@@ -493,19 +500,26 @@ static const struct { int code; const char *text; } errors[] = {
     {139, "Receive queue full: queued messages were dropped"},
     {140, "Receive queue corrupt"},
     {141, "Message too long"},
-    {142, "Adapter not responding (INLINE 6 unplugged, or inline6d not running)"},
+    {142, "Adapter not responding (INLINE 6 unplugged, or rp1210d not running)"},
     {143, "Command not supported"},
     {144, "Invalid command or parameters"},
+    {145, "Message transmit status error"},
+    {146, "J1939 address claim failed"},
     {148, "Client disconnected"},
     {151, "CAN bus off"},
     {154, "Error code not found"},
     {156, "More than one client is connected"},
-    {159, "Message not sent"},
+    {157, "J1939 address never claimed (Protect_J1939_Address first for RTS/CTS)"},
+    {159, "Message not sent (J1939 transport failed or timed out)"},
     {161, "Too many filters"},
     {224, "Cannot set the CAN bit rate (the INLINE 6 follows the bus rate)"},
+    {225, "Cannot claim the J1939 global address"},
+    {226, "No more J1939 addresses available"},
+    {227, "J1939 address was not claimed by this client"},
     {453, "Adapter not responding"},
     {454, "Another application has set a non-standard CAN bit rate"},
     {455, "Further connections are not allowed right now"},
+    {457, "Cannot set the J1939 bit rate (the INLINE 6 follows the bus rate)"},
     {603, "Could not determine the bus bit rate (is the bus active?)"},
 };
 

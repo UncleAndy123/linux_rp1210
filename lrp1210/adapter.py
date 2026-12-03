@@ -1,13 +1,12 @@
 """Talks to one INLINE 6 over USB (pyusb / libusb)."""
 import errno
-import queue
 import struct
 import threading
 import time
 
 from .protocol import (C_BAUD, C_CAN_RETRY, C_CLIENT, C_CLOSE, C_ID, C_INIT_DELAY, C_OPEN, C_OPEN_DEV,
-                       C_PASS_ALL, C_STATUS, C_TX_DONE, BAUD_CODES, EP_IN, EP_OUT, PID, TYPE_CAN, TYPE_CMD,
-                       VID, Parser, build)
+                       C_PASS_ALL, C_PROTECT, C_STATUS, C_TX_DONE, BAUD_CODES, CLOSE_CAN, CLOSE_J1939, EP_IN,
+                       EP_OUT, PASS_CAN, PASS_J1939, PID, TYPE_CAN, TYPE_CMD, TYPE_J1939, VID, Parser, build)
 
 
 class NotFound(OSError):
@@ -91,27 +90,32 @@ def _is_gone(e):
         "no such device" in str(e).lower()
 
 
-class Inline6:
-    """Raw CAN over an INLINE 6.
+class Adapter:
+    """Raw CAN and J1939 over an INLINE 6.
 
-    on_rx(channel, extended, can_id, data, timestamp_ms) is called from the reader thread.
+    Called from the reader thread:
+      on_rx(channel_index, extended, can_id, data, timestamp_ms)          raw CAN frame
+      on_j1939(channel_index, timestamp_ms, pgn, how, sa, da, data)       J1939 message (reassembled by the adapter)
     """
 
-    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16, backend="auto"):
+    def __init__(self, dev=None, on_rx=None, log=print, max_inflight=16, backend="auto", on_j1939=None):
         self.on_rx, self.log = on_rx or (lambda *a: None), log
+        self.on_j1939 = on_j1939 or (lambda *a: None)
+        self.pending = {}                                  # host msgid -> [Event, result] for sends that wait
         if dev is None:
             dev, self.backend = find_device(backend)
         else:
             self.backend = "custom"
         self.dev = dev
         self.msgid, self.lock = 0, threading.Lock()
-        self.replies, self.parser = queue.Queue(), Parser()
+        self.waiters, self.parser = {}, Parser()            # host msgid -> [Event, code, reply data]
         self.inflight = threading.BoundedSemaphore(max_inflight)
         self.alive, self.gone, self.channel = True, False, 0
         self.enabled = set()
+        self.j1939 = set()
         self.tx_ok = self.tx_err = self.rx_n = 0
         self.info = {}
-        self._rx_thread = threading.Thread(target=self._reader, name="inline6-rx", daemon=True)
+        self._rx_thread = threading.Thread(target=self._reader, name="adapter-rx", daemon=True)
         self._rx_thread.start()
 
     # ---------------------------------------------------------------- link
@@ -152,7 +156,8 @@ class Inline6:
                 typ, ch = hdr & 7, hdr >> 7
                 if typ == TYPE_CMD:
                     if body[0] == C_TX_DONE:                     # code, adapter msgid, host msgid, status
-                        if len(body) > 3 and body[3]:
+                        status = body[3] if len(body) > 3 else 0
+                        if status:
                             self.tx_err += 1
                         else:
                             self.tx_ok += 1
@@ -160,8 +165,16 @@ class Inline6:
                             self.inflight.release()
                         except ValueError:
                             pass
-                    else:
-                        self.replies.put((body[0], body[2:]))  # (code, [host msgid echo, result...])
+                        w = self.pending.pop(body[2], None) if len(body) > 2 else None
+                        if w:
+                            w[1] = status
+                            w[0].set()
+                    elif len(body) >= 3:                         # reply: code, adapter msgid, host msgid, data
+                        w = self.waiters.get(body[2])
+                        if w and w[1] == body[0]:
+                            del self.waiters[body[2]]
+                            w[2] = body[3:]
+                            w[0].set()
                 elif typ == TYPE_CAN and len(body) >= 10:        # msgid, ts(4), flag, id(4), data
                     ts, flag, cid = struct.unpack(">IBI", body[1:10])
                     self.rx_n += 1
@@ -169,20 +182,33 @@ class Inline6:
                         self.on_rx(ch, bool(flag & 1), cid, body[10:18], ts)
                     except Exception as e:
                         self.log(f"rx handler: {e}")
+                elif typ == TYPE_J1939 and len(body) >= 11:       # msgid, ts(4), pgn(3 LE), how, sa, da, data
+                    ts = struct.unpack(">I", body[1:5])[0]
+                    pgn = body[5] | body[6] << 8 | body[7] << 16
+                    self.rx_n += 1
+                    try:
+                        self.on_j1939(ch, ts, pgn, body[8], body[9], body[10], body[11:])
+                    except Exception as e:
+                        self.log(f"J1939 rx handler: {e}")
 
     def cmd(self, code, data=b"", timeout=1.0, channel=0):
-        """Send a type-0 command and return the adapter's result bytes (after the echoed MSGID)."""
+        """Send a type-0 command and return the adapter's result bytes (after the echoed MSGID).
+        Safe to call from several threads: replies are matched by MSGID."""
+        if self.gone:
+            raise OSError("INLINE 6 disconnected")
         mid = self._next()
-        self._write(build(TYPE_CMD, mid, data, channel, code))
-        end = time.time() + timeout
-        while time.time() < end and not self.gone:
-            try:
-                c, rest = self.replies.get(timeout=max(0.01, min(0.2, end - time.time())))
-            except queue.Empty:
-                continue
-            if c == code and rest and rest[0] == mid:
-                return rest[1:]
-        raise TimeoutError(f"INLINE 6: no reply to command 0x{code:02X}")
+        w = self.waiters[mid] = [threading.Event(), code, None]
+        try:
+            self._write(build(TYPE_CMD, mid, data, channel, code))
+            end = time.time() + timeout
+            while not w[0].wait(min(0.2, max(0.0, end - time.time()))):
+                if self.gone or time.time() >= end:
+                    break
+        finally:
+            self.waiters.pop(mid, None)
+        if w[2] is None:
+            raise TimeoutError(f"INLINE 6: no reply to command 0x{code:02X}")
+        return w[2]
 
     # ---------------------------------------------------------------- CAN
     def init(self):
@@ -199,6 +225,7 @@ class Inline6:
             self.info["id"] = ident[1:].decode("ascii", "replace").strip(",!= ")
         self.cmd(C_STATUS)
         self.enabled = set()
+        self.j1939 = set()
 
     def enable(self, channel, baud=None):
         """Receive raw CAN on channel 1 (CAN1, J1939 pins C/D) or 2 (CAN2)."""
@@ -211,10 +238,50 @@ class Inline6:
             r = self.cmd(C_BAUD, bytes([0, BAUD_CODES[int(baud)]]), channel=ch)
             self.log(f"set {baud}k -> {r.hex() or 'ok'}")
         if channel not in self.enabled:
-            r = self.cmd(C_PASS_ALL, bytes([TYPE_CAN]), channel=ch)
+            r = self.cmd(C_PASS_ALL, bytes([PASS_CAN]), channel=ch)
             if r[:1] != b"\x00":
                 raise OSError(f"INLINE 6 refused raw CAN on CAN{channel} ({r.hex()})")
             self.enabled = self.enabled | {channel}
+
+    def enable_j1939(self, channel):
+        """Receive J1939 messages on a channel. The adapter then does transport protocol (BAM, RTS/CTS) and
+        reassembly itself; messages arrive whole through on_j1939."""
+        if channel not in (1, 2):
+            raise ValueError("channel must be 1 or 2")
+        if channel not in self.j1939:
+            r = self.cmd(C_PASS_ALL, bytes([PASS_J1939]), channel=channel - 1)
+            if r[:1] != b"\x00":
+                raise OSError(f"INLINE 6 refused J1939 on CAN{channel} ({r.hex()})")
+            self.j1939 = self.j1939 | {channel}
+
+    def protect(self, channel, address, name, timeout=3.0):
+        """Claim and keep a J1939 address (the adapter answers claims and requests for it).
+        Returns the adapter's result: 0 = claimed. Takes about 0.3 s (the J1939 claim wait)."""
+        r = self.cmd(C_PROTECT, bytes([address]) + bytes(name[:8]).ljust(8, b"\0") + b"\x00\x00",
+                     timeout=timeout, channel=channel - 1)
+        return r[9] if len(r) >= 10 else 0xFF
+
+    def send_j1939(self, channel, pgn, how, sa, da, data, timeout=0.0, wait=None):
+        """Queue one J1939 message (any length up to 1785; the adapter does BAM or RTS/CTS). timeout: how long to
+        wait for room in the in-flight window. wait: seconds to wait for the adapter's result (None = don't).
+        Returns the adapter's result (0 = sent; 7 = transport failed) when waiting, else None."""
+        if self.gone:
+            raise OSError("INLINE 6 disconnected")
+        ok = self.inflight.acquire(timeout=timeout) if timeout else self.inflight.acquire(False)
+        if not ok:
+            raise TimeoutError("INLINE 6: messages not acknowledged")
+        mid = self._next()
+        w = None
+        if wait is not None:
+            w = self.pending[mid] = [threading.Event(), None]
+        payload = bytes([0, pgn & 0xFF, pgn >> 8 & 0xFF, pgn >> 16 & 0x03, how, sa, da]) + bytes(data)
+        self._write(build(TYPE_J1939, mid, payload, channel - 1))
+        if w is None:
+            return None
+        if not w[0].wait(wait):
+            self.pending.pop(mid, None)
+            raise TimeoutError("INLINE 6: no result for a J1939 message")
+        return w[1]
 
     def speed(self, channel=1):
         """Bit rate the adapter has detected on a channel, in bit/s; 0 = not detected yet (silent bus).
@@ -251,7 +318,9 @@ class Inline6:
 
     def close(self):
         if not self.gone:
-            for code, data in ((C_CLIENT, b"\x40"), (C_STATUS, b""), (C_CLOSE, b"")):
+            seq = ([(C_CLIENT, bytes([CLOSE_J1939]))] if self.j1939 else []) + \
+                [(C_CLIENT, bytes([CLOSE_CAN])), (C_STATUS, b""), (C_CLOSE, b"")]
+            for code, data in seq:
                 try:
                     self.cmd(code, data, timeout=0.5)
                 except Exception:

@@ -19,8 +19,10 @@ TYPE_CMD, TYPE_J1939, TYPE_J1708, TYPE_ISO15765, TYPE_CAN, TYPE_J1850 = 0, 1, 2,
 
 # type-0 command codes
 C_INIT_DELAY = 0x04
-C_CLIENT = 0x05
-C_PASS_ALL = 0x0D
+C_CLIENT = 0x05             # client close: 0x40 raw CAN, 0x20 J1939
+C_PASS_ALL = 0x0D           # pass all: 0x04 raw CAN, 0x02 J1939 (| 0x10 = discard)
+C_J1939_FILTER = 0x0F       # 7 bytes, the RP1210 J1939 filter frame
+C_PROTECT = 0x1F            # J1939 address claim: addr, NAME(8), 00 00 -> addr, NAME, result
 C_BAUD = 0x22
 C_STATUS = 0x2B
 C_TX_DONE = 0x2D            # adapter -> host: transmit confirmation
@@ -29,6 +31,10 @@ C_CLOSE = 0x3D
 C_ID = 0x46
 C_OPEN_DEV = 0x50
 C_CAN_RETRY = 0x54
+C_EVENT_48 = 0x48           # adapter -> host, unsolicited, data 01 seen once after start-up (meaning unknown)
+
+PASS_CAN, PASS_J1939 = 0x04, 0x02
+CLOSE_CAN, CLOSE_J1939 = 0x40, 0x20
 
 BAUD_CODES = {250: 0, 500: 1}   # data byte 1 of C_BAUD
 

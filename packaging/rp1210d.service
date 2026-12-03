@@ -1,18 +1,18 @@
 [Unit]
-Description=Cummins INLINE 6 daemon (RP1210 API and SocketCAN interface)
-Documentation=https://github.com/UncleAndy123/linux_rp1210 man:inline6d(8)
+Description=Linux RP1210 daemon: RP1210 API and SocketCAN interface for the Cummins INLINE 6
+Documentation=https://github.com/UncleAndy123/linux_rp1210 man:rp1210d(8)
 
 [Service]
 Type=simple
-Environment=IFACE=inline6 CHANNEL=1 OPTIONS=
-EnvironmentFile=-/etc/default/inline6d
+Environment=IFACE=rp1210can0 CHANNEL=1 OPTIONS=
+EnvironmentFile=-/etc/default/rp1210d
 # creating the vcan needs root, the daemon itself doesn't; RP1210 still works if vcan is unavailable
 ExecStartPre=-+/usr/lib/linux-rp1210/vcan-up ${IFACE}
-ExecStart=/usr/bin/inline6d --iface ${IFACE} --channel ${CHANNEL} --socket /run/inline6/rp1210.sock $OPTIONS
+ExecStart=/usr/bin/rp1210d --iface ${IFACE} --channel ${CHANNEL} --socket /run/rp1210d/api.sock $OPTIONS
 User=rp1210
 Group=rp1210
 SupplementaryGroups=plugdev
-RuntimeDirectory=inline6
+RuntimeDirectory=rp1210d
 RuntimeDirectoryMode=0755
 Restart=on-failure
 RestartSec=3

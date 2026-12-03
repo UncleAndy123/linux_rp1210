@@ -7,14 +7,14 @@ Depends: libc6 (>= 2.17), python3 (>= 3.8), python3-usb | libusb-1.0-0, iproute2
 Recommends: can-utils
 Maintainer: UncleAndy123 <UncleAndy123@users.noreply.github.com>
 Homepage: https://github.com/UncleAndy123/linux_rp1210
-Description: Cummins INLINE 6 datalink adapter: RP1210 API and SocketCAN interface
+Description: Linux RP1210 driver for the Cummins INLINE 6: RP1210 API and SocketCAN
  Userspace USB driver for the Cummins INLINE 6 (USB 0afe:0004), which has no
  Linux support and whose Windows driver no longer loads on Windows 11.
  .
- The inline6d daemon owns the adapter and provides an RP1210 shared library
- (/rp1210/so/inline6.so, following RP1210E's non-Windows addendum; CAN
- protocol) and a SocketCAN interface named "inline6" for candump, SavvyCAN,
- python-can and other SocketCAN tools. The bit rate (250k or 500k) is
- detected by the adapter from bus traffic. Uses python3-usb when installed,
- otherwise libusb-1.0 directly.
+ The rp1210d daemon owns the adapter and provides an RP1210 shared library
+ (/rp1210/so/lrp1210.so, following RP1210E's non-Windows addendum; CAN and
+ J1939 protocols) and a SocketCAN interface named "rp1210can0" for
+ candump, SavvyCAN, python-can and other SocketCAN tools. The bit rate
+ (250k or 500k) is detected by the adapter from bus traffic. Uses
+ python3-usb when installed, otherwise libusb-1.0 directly.
  Not affiliated with or endorsed by Cummins Inc.

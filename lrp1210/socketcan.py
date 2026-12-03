@@ -1,4 +1,4 @@
-"""Bridge an Inline6 to a SocketCAN interface (usually a vcan created for it)."""
+"""Bridge an Adapter to a SocketCAN interface (usually a vcan created for it)."""
 import socket
 import struct
 import time

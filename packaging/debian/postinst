@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
 dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
+dpkg-maintscript-helper rm_conffile /etc/default/inline6d 0.3.0~ linux-rp1210 -- "$@"
 if [ "$1" = "configure" ]; then
     getent group plugdev >/dev/null || addgroup --system plugdev || true
     # RP1210E non-Windows layout: user and group rp1210 own /rp1210
@@ -8,27 +9,33 @@ if [ "$1" = "configure" ]; then
     getent passwd rp1210 >/dev/null || adduser --system --ingroup rp1210 --no-create-home \
         --home /rp1210 --shell /usr/sbin/nologin --gecos "RP1210 implementations" rp1210
     adduser rp1210 plugdev >/dev/null 2>&1 || true
-    chown rp1210:rp1210 /rp1210 /rp1210/so /rp1210/inline6 /rp1210/so/inline6.so /rp1210/inline6.ini
-    chmod 775 /rp1210 /rp1210/so /rp1210/inline6
-    chmod 555 /rp1210/so/inline6.so
-    chmod 664 /rp1210/inline6.ini
-    /usr/lib/linux-rp1210/rp1210-register add inline6
-    # settings carried over from 0.1.x (/etc/default/inline6-can)
-    if [ -f /etc/default/inline6d.from-inline6-can ]; then
-        grep -E '^(IFACE|CHANNEL|OPTIONS)=' /etc/default/inline6d.from-inline6-can | while IFS='=' read -r k v; do
-            sed -i "s|^$k=.*|$k=$v|" /etc/default/inline6d
+    chown rp1210:rp1210 /rp1210 /rp1210/so /rp1210/lrp1210 /rp1210/so/lrp1210.so /rp1210/lrp1210.ini
+    chmod 775 /rp1210 /rp1210/so /rp1210/lrp1210
+    chmod 555 /rp1210/so/lrp1210.so
+    chmod 664 /rp1210/lrp1210.ini
+    /usr/lib/linux-rp1210/rp1210-register remove inline6        # name used by 0.2.x
+    /usr/lib/linux-rp1210/rp1210-register add lrp1210
+    # settings carried over from 0.1.x / 0.2.x; the old default interface name "inline6" becomes rp1210can0
+    if [ -f /etc/default/rp1210d.carry-over ]; then
+        grep -E '^(IFACE|CHANNEL|OPTIONS)=' /etc/default/rp1210d.carry-over | while IFS='=' read -r k v; do
+            [ "$k" = IFACE ] && [ "$v" = inline6 ] && v=rp1210can0
+            sed -i "s|^$k=.*|$k=$v|" /etc/default/rp1210d
         done || true
-        rm -f /etc/default/inline6d.from-inline6-can
+        rm -f /etc/default/rp1210d.carry-over
     fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
-        systemctl enable inline6d.service >/dev/null 2>&1 || true
-        systemctl restart inline6d.service || true
+        systemctl enable rp1210d.service >/dev/null 2>&1 || true
+        systemctl restart rp1210d.service || true
     fi
     if command -v udevadm >/dev/null; then
         udevadm control --reload-rules || true
         # new group/permissions for an adapter that is already plugged in
         udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=0afe --attr-match=idProduct=0004 || true
+    fi
+    # the 0.2.x vcan interface is no longer used
+    if ip link show inline6 >/dev/null 2>&1 && ip -details link show inline6 | grep -q vcan; then
+        ip link delete inline6 2>/dev/null || true
     fi
 fi
 exit 0

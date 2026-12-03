@@ -1,4 +1,4 @@
-"""RP1210 client logic for the INLINE 6 daemon: message formats, filters, commands.
+"""RP1210 client logic for rp1210d: message formats, filters, commands (CAN and J1939).
 
 Behaviour follows TMC RP1210E (RP1210E's non-Windows addendum for the file layout). TMC does not consider any
 non-Windows implementation RP1210-compliant, so this is "RP1210 API on Linux", not a compliance claim.
@@ -22,15 +22,22 @@ ERR_MESSAGE_TOO_LONG = 141
 ERR_HARDWARE_NOT_RESPONDING = 142
 ERR_COMMAND_NOT_SUPPORTED = 143
 ERR_INVALID_COMMAND = 144
+ERR_TX_MESSAGE_STATUS = 145
+ERR_ADDRESS_CLAIM_FAILED = 146
 ERR_CLIENT_DISCONNECTED = 148
 ERR_BUS_OFF = 151
 ERR_CODE_NOT_FOUND = 154
 ERR_MULTIPLE_CLIENTS_CONNECTED = 156
+ERR_ADDRESS_NEVER_CLAIMED = 157
 ERR_MESSAGE_NOT_SENT = 159
 ERR_MAX_FILTERS_EXCEEDED = 161
 ERR_CANNOT_SET_CAN_BAUDRATE = 224
+ERR_CANNOT_CLAIM_BROADCAST_ADDRESS = 225
+ERR_OUT_OF_ADDRESS_RESOURCES = 226
+ERR_ADDRESS_RELEASE_FAILED = 227
 ERR_CAN_BAUD_SET_NONSTANDARD = 454
 ERR_MULTIPLE_CONNECTIONS_NOT_ALLOWED_NOW = 455
+ERR_J1939_BAUD_SET_NONSTANDARD = 457
 ERR_CANNOT_DETERMINE_BAUD_RATE = 603
 
 # --- SendCommand numbers ----------------------------------------------------------------------------------------
@@ -42,10 +49,15 @@ CMD_GENERIC = 14
 CMD_ECHO = 16
 CMD_ALL_DISCARD = 17
 CMD_MESSAGE_RECEIVE = 18
+CMD_PROTECT_J1939 = 19
 CMD_BROADCAST_CAN = 21
+CMD_BROADCAST_J1939 = 22
+CMD_J1939_FILTER_TYPE = 25
 CMD_CAN_FILTER_TYPE = 26
+CMD_J1939_INTERPACKET = 27
 CMD_SET_MAX_ERROR_MSG_SIZE = 28
 CMD_DISALLOW_FURTHER = 29
+CMD_RELEASE_J1939 = 31
 CMD_SET_J1939_BAUD = 37
 CMD_FLUSH = 39
 CMD_GET_SPEED = 45
@@ -65,6 +77,10 @@ MAX_CLIENTS = 128
 MAX_CLIENTS_PER_APP = 16
 MAX_FILTERS = 64
 MAX_BROADCAST = 16
+MAX_J1939_DATA = 1785
+MAX_J1939_ADDRESSES = 16
+FILTER_PGN, FILTER_PRIORITY, FILTER_SOURCE, FILTER_DESTINATION = 0x01, 0x02, 0x04, 0x08
+BAM_BIT = 0x80
 SUPPORTED_BAUDS = (250000, 500000)          # what the INLINE 6 can run CAN at
 
 
@@ -138,6 +154,56 @@ def format_can_read(ts_ms, extended, cid, data, echo=None):
     return out + bytes([STANDARD_CAN]) + struct.pack(">H", cid & 0x7FF) + bytes(data)
 
 
+def parse_j1939_send(msg):
+    """RP1210 J1939 transmit buffer -> (pgn, how, sa, da, data). PGN 3 bytes little endian, How/Priority, SA, DA."""
+    if len(msg) < 6:
+        raise ValueError("too short")
+    pgn = msg[0] | msg[1] << 8 | msg[2] << 16
+    if pgn > 0x3FFFF:
+        raise ValueError("PGN out of range")
+    data = bytes(msg[6:])
+    if len(data) > MAX_J1939_DATA:
+        raise OverflowError("more than 1785 data bytes")
+    return pgn, msg[3], msg[4], msg[5], data
+
+
+def format_j1939_read(ts_ms, pgn, how, sa, da, data, echo=None):
+    """RP1210 J1939 receive buffer: timestamp (4, big endian), [echo byte], PGN (3, little endian), How/Priority,
+    SA, DA, data."""
+    out = struct.pack(">I", ts_ms & 0xFFFFFFFF)
+    if echo is not None:
+        out += bytes([1 if echo else 0])
+    return out + bytes([pgn & 0xFF, pgn >> 8 & 0xFF, pgn >> 16 & 0x03, how, sa, da]) + bytes(data)
+
+
+def j1939_to_can(pgn, how, sa, da):
+    """29-bit CAN ID of a single-frame J1939 message."""
+    pf = pgn >> 8 & 0xFF
+    ps = da if pf < 240 else pgn & 0xFF
+    return (how & 7) << 26 | (pgn & 0x30000) << 8 | pf << 16 | ps << 8 | sa
+
+
+def can_to_j1939(cid):
+    """29-bit CAN ID -> (pgn, priority, sa, da); PDU1 PGNs have the destination byte cleared, as RP1210 does."""
+    pf, ps = cid >> 16 & 0xFF, cid >> 8 & 0xFF
+    pgn = cid >> 8 & 0x3FF00
+    if pf >= 240:
+        return pgn | ps, cid >> 26 & 7, cid & 0xFF, 0xFF
+    return pgn, cid >> 26 & 7, cid & 0xFF, ps
+
+
+class J1939Filter:
+    __slots__ = ("flags", "pgn", "sa", "da")
+
+    def __init__(self, flags, pgn, sa, da):
+        self.flags, self.pgn, self.sa, self.da = flags, pgn, sa, da
+
+    def match(self, pgn, sa, da):
+        f = self.flags
+        return (not f & FILTER_PGN or pgn == self.pgn) and (not f & FILTER_SOURCE or sa == self.sa) and \
+            (not f & FILTER_DESTINATION or da == self.da)
+
+
 class CanFilter:
     __slots__ = ("extended", "mask", "header")
 
@@ -156,6 +222,7 @@ class Client:
 
     def __init__(self, cid, conn, protocol, channel, packetize=0):
         self.cid, self.conn, self.protocol, self.channel = cid, conn, protocol, channel
+        self.addresses = set()                                  # J1939 addresses this client protects
         self.echo, self.receive = False, True
         self.state, self.filters, self.filter_type = DISCARD, [], FILTER_INCLUSIVE   # spec: start discarding
         self.broadcast = []                                     # [interval_ms, message bytes, next due]
@@ -171,6 +238,37 @@ class Client:
         hit = any(f.match(extended, cid) for f in self.filters)
         return hit if self.filter_type == FILTER_INCLUSIVE else not hit
 
+    def wants_j1939(self, pgn, sa, da):
+        if not self.receive or self.state == DISCARD:
+            return False
+        if self.state == PASS:
+            return True
+        hit = any(f.match(pgn, sa, da) for f in self.filters)
+        return hit if self.filter_type == FILTER_INCLUSIVE else not hit
+
+    def add_j1939_filters(self, buf):
+        if len(buf) == 0 or len(buf) % 7:
+            raise ValueError("J1939 filter frames are 7 bytes each")
+        new = []
+        for k in range(0, len(buf), 7):
+            flags = buf[k]
+            pgn = buf[k + 1] | buf[k + 2] << 8 | buf[k + 3] << 16
+            new.append(J1939Filter(flags, pgn & 0x3FFFF, buf[k + 5], buf[k + 6]))   # byte 5 (priority) is ignored
+        self._add_filters(new)
+
+    def _add_filters(self, new):
+        if (len(self.filters) if self.state == LIST else 0) + len(new) > MAX_FILTERS:
+            raise OverflowError("too many filters")
+        if self.state != LIST:
+            self.filters = []
+        self.filters += new
+        self.state = LIST
+
+    def j1939_message(self, ts_ms, pgn, how, sa, da, data, own=False):
+        if not self.wants_j1939(pgn, sa, da):
+            return None
+        return format_j1939_read(ts_ms, pgn, how, sa, da, data, echo=own if self.echo else None)
+
     def add_can_filters(self, buf):
         if len(buf) == 0 or len(buf) % 9:
             raise ValueError("CAN filter frames are 9 bytes each")
@@ -181,12 +279,7 @@ class Client:
                 raise ValueError("filter CAN type")
             mask, header = struct.unpack(">II", buf[k + 1:k + 9])
             new.append(CanFilter(typ == EXTENDED_CAN, mask, header))
-        if (len(self.filters) if self.state == LIST else 0) + len(new) > MAX_FILTERS:
-            raise OverflowError("too many filters")
-        if self.state != LIST:
-            self.filters = []
-        self.filters += new
-        self.state = LIST
+        self._add_filters(new)
 
     def rx_message(self, ts_ms, extended, cid, data, own=False):
         """Buffer for this client, or None if its filters drop it."""
@@ -194,7 +287,10 @@ class Client:
             return None
         return format_can_read(ts_ms, extended, cid, data, echo=own if self.echo else None)
 
-    # broadcast list (Set_Broadcast_For_CAN); returns (rc, reply buffer)
+    def parse_send(self, msg):
+        return parse_j1939_send(msg) if self.protocol == "J1939" else parse_can_send(msg)
+
+    # broadcast list (Set_Broadcast_For_CAN / _J1939); returns (rc, reply buffer)
     def broadcast_command(self, buf):
         out = bytearray(buf)
         if len(buf) < 1:
@@ -209,7 +305,7 @@ class Client:
             interval, n = struct.unpack("<HH", buf[2:6])
             msg = bytes(buf[6:6 + n])
             try:
-                parse_can_send(msg)
+                self.parse_send(msg)
             except (ValueError, OverflowError):
                 if len(out) > 1:
                     out[1] = 0xFF

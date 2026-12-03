@@ -1,16 +1,16 @@
-.TH INLINE6-CAN 1 "December 2026" "linux-rp1210" "User Commands"
+.TH RP1210-CAN 1 "December 2026" "linux-rp1210" "User Commands"
 .SH NAME
-inline6-can \- use a Cummins INLINE 6 datalink adapter as a SocketCAN interface
+rp1210-can \- use a Cummins INLINE 6 datalink adapter as a SocketCAN interface
 .SH SYNOPSIS
-.B inline6-can
+.B rp1210-can
 [\fIIFACE\fR] [\fB\-\-channel\fR 1|2] [\fB\-\-baud\fR 250|500] [\fB\-\-backend\fR auto|pyusb|libusb] [\fB\-\-dump\fR] [\fB\-\-info\fR]
 .SH DESCRIPTION
 Talks to a Cummins INLINE 6 (USB 0afe:0004) directly over USB and forwards raw CAN frames between the
-adapter and the SocketCAN interface \fIIFACE\fR (default \fBinline6\fR), usually a vcan created for it.
+adapter and the SocketCAN interface \fIIFACE\fR (default \fBrp1210can0\fR), usually a vcan created for it.
 .PP
-Normally the adapter is owned by \fBinline6d\fR(8) (\fBinline6d.service\fR), which provides the same
-interface plus the RP1210 API. Stop it (\fBsudo systemctl stop inline6d\fR) before running
-\fBinline6-can\fR by hand; only one program can use the adapter at a time.
+Normally the adapter is owned by \fBrp1210d\fR(8) (\fBrp1210d.service\fR), which provides the same
+interface plus the RP1210 API. Stop it (\fBsudo systemctl stop rp1210d\fR) before running
+\fBrp1210-can\fR by hand; only one program can use the adapter at a time.
 .PP
 The adapter detects the bus bit rate (250 or 500 kbit/s) from traffic already on the bus. On a silent
 bus nothing acknowledges the frames you send and they are reported as not acknowledged.
@@ -35,11 +35,11 @@ Print the adapter's firmware version and ID, then exit.
 0 normal end or adapter unplugged, 1 error, 3 no adapter found.
 .SH EXAMPLES
 .nf
-sudo ip link add dev inline6 type vcan && sudo ip link set inline6 up
-inline6-can inline6
-candump inline6
+sudo ip link add dev rp1210can0 type vcan && sudo ip link set rp1210can0 up
+rp1210-can rp1210can0
+candump rp1210can0
 .fi
 .SH SEE ALSO
-.BR inline6d (8),
+.BR rp1210d (8),
 .BR candump (1),
 .BR ip-link (8)

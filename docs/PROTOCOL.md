@@ -47,7 +47,7 @@ CK = (−sum of the bytes after LEN, before CK) & 0xFF
 | `04 44` | init delay | `42` |
 | `54 00 32 0a` | CAN retries: 0x0032 ticks apart, 10 retries | `00` |
 | `46 00` | read adapter ID | `00` + ASCII ID |
-| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` or `43 42` on a live 500k bus, `40 40` after close. inline6d takes byte 2 bit 1 as "rate detected" and byte 3's low bits as the rate (2 = 500k; 1 = 250k assumed, unverified) |
+| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` or `43 42` on a live 500k bus, `40 40` after close. rp1210d takes byte 2 bit 1 as "rate detected" and byte 3's low bits as the rate (2 = 500k; 1 = 250k assumed, unverified) |
 | `0d 04` | pass all frames of protocol 4 (raw CAN); channel in HDR bit 7 | `00` |
 
 Close: `05 40`, `2b`, `3d`.
@@ -106,8 +106,8 @@ Echo on/off sends nothing to the adapter (the DLL does it).
   was `06`/`07` (priority); bit 7 was not set for the BAM one.
 - The adapter answers a request for address claim itself and also reports its own claim as RX.
 - Unsolicited `48` with data `01` (adapter MSGID, no host MSGID) arrived once just after start-up. Meaning unknown.
-- Open question: with all filters passing, no other bus traffic arrived during the 60 s capture (only the
-  requested replies).
+- With all filters passing, no other traffic arrived during the 60 s capture; the bench MC43 (the only other
+  broadcaster) was off, so that is expected. Broadcast traffic in J1939 mode is still to be confirmed.
 
 ## Other command codes (from the driver code)
 
@@ -131,3 +131,7 @@ Echo on/off sends nothing to the adapter (the DLL does it).
 
 - 11-bit frames on the wire (FLAG assumed 00), error / bus-off reports, whether `0x22` forces a rate on a
   silent bus.
+- Whether raw CAN (`0d 04`) and J1939 (`0d 02`) can be on at the same time on one channel (rp1210d enables both
+  when a CAN user and a J1939 user share a channel), and whether J1939 mode also delivers broadcast traffic.
+- How to release a protected J1939 address (no command seen), J1939 address-lost reports, and whether `0x33`
+  sets the transport inter-packet time.

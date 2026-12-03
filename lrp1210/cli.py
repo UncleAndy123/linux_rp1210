@@ -1,10 +1,10 @@
-"""inline6-can: use a Cummins INLINE 6 as a SocketCAN adapter."""
+"""rp1210-can: use a Cummins INLINE 6 as a SocketCAN adapter."""
 import argparse
 import sys
 import time
 
 from . import __version__
-from .device import Inline6, NotFound
+from .adapter import Adapter, NotFound
 
 EXIT_NOT_FOUND = 3          # the systemd unit doesn't restart on this
 
@@ -15,12 +15,12 @@ def log(msg):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        prog="inline6-can",
+        prog="rp1210-can",
         description="Bridge a Cummins INLINE 6 (USB 0afe:0004) to a SocketCAN interface.",
         epilog="The bit rate (250k/500k) is detected by the adapter from traffic on the bus; on a silent bus "
-               "nothing acknowledges your frames. Example: sudo ip link add dev inline6 type vcan && "
-               "sudo ip link set inline6 up && inline6-can inline6")
-    ap.add_argument("iface", nargs="?", default="inline6", help="SocketCAN interface (default: inline6)")
+               "nothing acknowledges your frames. Example: sudo ip link add dev rp1210can0 type vcan && "
+               "sudo ip link set rp1210can0 up && rp1210-can rp1210can0")
+    ap.add_argument("iface", nargs="?", default="rp1210can0", help="SocketCAN interface (default: rp1210can0)")
     ap.add_argument("--channel", type=int, choices=(1, 2), default=1, help="CAN1 (J1939 pins, default) or CAN2")
     ap.add_argument("--baud", type=int, choices=(250, 500), help="force a bit rate instead of auto-detect "
                                                                  "(experimental)")
@@ -33,7 +33,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     try:
-        i6 = Inline6(log=log, backend=a.backend)
+        i6 = Adapter(log=log, backend=a.backend)
     except NotFound as e:
         log(str(e))
         return EXIT_NOT_FOUND

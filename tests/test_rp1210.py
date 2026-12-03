@@ -1,4 +1,4 @@
-"""End to end: inline6.so (C) -> Unix socket -> inline6d hub -> simulated INLINE 6. No hardware, no root.
+"""End to end: lrp1210.so (C) -> Unix socket -> rp1210d hub -> simulated INLINE 6. No hardware, no root.
 
     make -C rp1210 && python3 tests/test_rp1210.py
 """
@@ -15,11 +15,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from fake_adapter import FakeAdapter, FIXTURE           # noqa: E402
-from inline6can import daemon as D                      # noqa: E402
-from inline6can.device import Inline6                   # noqa: E402
+from fake_adapter import FakeAdapter, FIXTURE, TCU, TCU_FEDA   # noqa: E402
+from lrp1210 import daemon as D                      # noqa: E402
+from lrp1210.adapter import Adapter                   # noqa: E402
 
-SO = os.path.join(ROOT, "rp1210", "inline6.so")
+SO = os.path.join(ROOT, "rp1210", "lrp1210.so")
 CLIENT = os.path.join(ROOT, "rp1210", "rp1210-test")
 passed = 0
 
@@ -34,7 +34,7 @@ def check(cond, what):
 # --- daemon with a simulated adapter on a temporary socket ---------------------------------------------------
 tmp = tempfile.mkdtemp()
 SOCK = os.path.join(tmp, "rp1210.sock")
-os.environ["INLINE6_SOCKET"] = SOCK
+os.environ["LRP1210_SOCKET"] = SOCK
 adapters = []
 plugged = [True]
 
@@ -44,7 +44,7 @@ def factory():
         raise D.NotFound("unplugged")
     fake = FakeAdapter(rx_every=0)
     adapters.append(fake)
-    return Inline6(dev=fake, log=lambda m: None)
+    return Adapter(dev=fake, log=lambda m: None)
 
 
 D.log = lambda m: None
@@ -138,7 +138,7 @@ check(L.RP1210_GetErrorMsg(1000, txt, 0) == 154, "GetErrorMsg unknown code -> ER
 
 # --- connect -----------------------------------------------------------------------------------------------------
 check(connect(dev=2) == 134, "invalid device -> 134")
-check(connect("J1939") == 136, "J1939 not in phase 1 -> 136")
+check(connect("ISO15765") == 136, "ISO15765 not supported yet -> 136")
 check(connect("CAN:Baud=125") == 136, "125k not supported by the adapter -> 136")
 check(connect("CAN:SampleLocation=80") == 136, "other CAN formats -> 136")
 c1 = connect("CAN:Baud=Auto")
@@ -262,6 +262,127 @@ n, _ = read(c2)
 check(n == -139, f"receive queue overflow reported once ({n})")
 check(cmd(c2, 39)[0] == 0, "Flush_Tx_Rx_Buffers")
 
+# --- J1939 (adapter's J1939 mode, replies as captured 2026-12-03) -----------------------------------------------------
+def j1939_msg(pgn, how, sa, da, data=b""):
+    return bytes([pgn & 0xFF, pgn >> 8 & 0xFF, pgn >> 16, how, sa, da]) + bytes(data)
+
+
+def jsend(c, msg, block=0):
+    return L.RP1210_SendMessage(c, bytes(msg), len(msg), 0, block)
+
+
+def jread_all(c, wait=0.4, size=2048):
+    end, out = time.time() + wait, []
+    while time.time() < end:
+        n, m = read(c, size=size)
+        if n > 0:
+            out.append(m)
+        else:
+            time.sleep(0.01)
+    return out
+
+
+def jparse(m, echo=False):
+    o = 5 if echo else 4
+    return (m[o] | m[o + 1] << 8 | m[o + 2] << 16, m[o + 4], m[o + 5], m[o + 6:])        # pgn, sa, da, data
+
+
+NAME = bytes.fromhex("1012e0ff00810080")
+check(L.RP1210_ClientConnect(0, 1, b"J1939", 0, 0, 1) == 136, "J1939 with application packetizing -> 136")
+cj = connect("J1939:Baud=Auto")
+check(0 <= cj <= 127, f"J1939:Baud=Auto connects ({cj})")
+check("0d02" in fake().commands(), "adapter switched to J1939 mode (0D 02)")
+inject_j = fake().inject_j1939
+inject_j(0xFFE0, 6, 0xE0, 0xFF, b"\x10" * 8)
+check(jread_all(cj, 0.2) == [], "J1939: nothing before filters")
+cmd(cj, 3)
+inject_j(0xFFE0, 6, 0xE0, 0xFF, bytes(range(8)), ts=0x01020304)
+got = jread_all(cj)
+check(got == [bytes.fromhex("01020304") + bytes.fromhex("e0ff0006e0ff") + bytes(range(8))],
+      f"J1939 message in RP1210 format {got}")
+check(jsend(cj, j1939_msg(0xEA00, 6, 0xF9, 0xFF, b"\x00\xEE\x00")) == 0, "request address claim (single frame, unclaimed SA)")
+got = [jparse(m) for m in jread_all(cj)]
+check((0xEE00, TCU, 0xFF, bytes.fromhex("0000c01d00030210")) in got, f"TCU address claim received {got}")
+check(fake().j1939_sent[-1] == (0, 0xEA00, 6, 0xF9, 0xFF, b"\x00\xEE\x00"), f"adapter got 00+RP1210 format {fake().j1939_sent[-1]}")
+check(jsend(cj, j1939_msg(0xEF00, 6, 0xF9, TCU, b"\xFF" * 20)) == 157, "RTS/CTS before claiming -> 157")
+check(cmd(cj, 19, bytes([0xFF]) + NAME + b"\x00")[0] == 225, "claim FF -> 225")
+check(cmd(cj, 19, bytes([0xF9]) + NAME + b"\x00")[0] == 0 and fake().claimed.get(0xF9) == NAME, "Protect_J1939_Address F9")
+cj2 = connect("J1939")
+check(cmd(cj2, 19, bytes([0xF9]) + NAME + b"\x00")[0] == 0, "second client protects F9 with the same NAME")
+check(cmd(cj2, 19, bytes([0xF9]) + b"\x01" * 8 + b"\x00")[0] == 146, "same address, other NAME -> 146")
+check(cmd(c1, 19, bytes([0xF9]) + NAME + b"\x00")[0] == 144, "Protect on a CAN client -> 144")
+check(jsend(cj, j1939_msg(0xEA00, 6, 0xF9, TCU, b"\xDA\xFE\x00")) == 0, "request FEDA from the TCU")
+got = [jparse(m) for m in jread_all(cj)]
+check((0xFEDA, TCU, 0xF9, TCU_FEDA) in got, f"66-byte software ID reassembled by the adapter {[(hex(a), b, c, len(d)) for a, b, c, d in got]}")
+check(jsend(cj, j1939_msg(0xFEEB, 0x86, 0xF9, 0xFF, b"\xFF" * 20)) == 0 and fake().j1939_sent[-1][2] == 0x86,
+      "20-byte BAM")
+t0 = time.time()
+check(jsend(cj, j1939_msg(0xEF00, 6, 0xF9, 0x80, b"\xFF" * 20), block=1) == 159 and time.time() - t0 >= 0.25,
+      "blocking RTS/CTS to a silent address -> 159 when the adapter gives up")
+check(jsend(cj, j1939_msg(0xEF00, 6, 0xF9, 0x80, b"\xFF" * 20)) == 0, "non-blocking RTS/CTS returns at once")
+check(jsend(cj, j1939_msg(0xEF00, 6, 0xF9, TCU, b"\x11" * 20), block=1) == 0, "blocking RTS/CTS to the TCU")
+check(jsend(cj, j1939_msg(0xEF00, 6, 0xF9, TCU, b"\x00" * 1786)) == 141, "1786 data bytes -> 141")
+check(jsend(cj, b"\x00\xEF") == 144, "malformed J1939 message -> 144")
+jread_all(cj2, 0.2)
+# filters
+check(cmd(cj, 17)[0] == 0 and cmd(cj, 4, bytes([1, 0xDA, 0xFE, 0, 0, 0, 0]))[0] == 0, "J1939 filter PGN FEDA")
+check(cmd(cj, 4, bytes(8))[0] == 144 and cmd(cj, 5, bytes(9))[0] == 144, "bad J1939 filter / CAN filter on J1939 -> 144")
+jsend(cj, j1939_msg(0xEA00, 6, 0xF9, TCU, b"\xDA\xFE\x00"))
+inject_j(0xFFE0, 6, 0xE0, 0xFF, b"\x00" * 8)
+got = [jparse(m) for m in jread_all(cj)]
+check([g[0] for g in got] == [0xFEDA], f"only FEDA passes {[hex(g[0]) for g in got]}")
+cmd(cj, 17)
+cmd(cj, 4, bytes([4, 0, 0, 0, 0, 0xE0, 0]))
+inject_j(0xFFE0, 6, 0xE0, 0xFF, b"\x00" * 8)
+inject_j(0xFEF1, 6, 0x00, 0xFF, b"\x00" * 8)
+got = [jparse(m) for m in jread_all(cj)]
+check([g[1] for g in got] == [0xE0], "source filter")
+check(cmd(cj, 25, b"\x01")[0] == 0 and cmd(cj, 4, bytes([8, 0, 0, 0, 0, 0, 0xF9]))[0] == 0, "exclusive filter on DA F9")
+jsend(cj, j1939_msg(0xEA00, 6, 0xF9, TCU, b"\xDA\xFE\x00"))
+inject_j(0xFFE0, 6, 0xE0, 0xFF, b"\x00" * 8)
+got = [jparse(m) for m in jread_all(cj)]
+check([g[0] for g in got] == [0xFFE0], f"exclusive drops the reply to F9 {[hex(g[0]) for g in got]}")
+check(cmd(cj, 26, b"\x00")[0] == 144, "CAN filter type on J1939 -> 144")
+cmd(cj, 25, b"\x00")
+cmd(cj, 3)
+# echo, and J1939 and CAN clients seeing each other's single frames
+check(cmd(cj, 16, b"\x01")[0] == 0, "J1939 echo on")
+jread_all(c1, 0.1)
+cmd(c1, 3)
+jsend(cj, j1939_msg(0xEA00, 6, 0xF9, TCU, b"\xE0\xFE\x00"))
+got = jread_all(cj)
+check(got and got[0][4] == 1 and jparse(got[0], echo=True)[:3] == (0xEA00, 0xF9, TCU), f"own message echoed {got[:1]}")
+got = read_all(c1)
+check(any(m[5:9] == struct.pack(">I", 0x18EA03F9) for m in got), "CAN client sees the J1939 request as 18EA03F9")
+cmd(cj, 16, b"\x00")
+jread_all(cj2, 0.1)
+cmd(cj2, 3)
+send(c1, ext_msg(0x0CF00400, b"\x01" * 8))
+got = [jparse(m) for m in jread_all(cj2)]
+check((0xF004, 0x00, 0xFF, b"\x01" * 8) in got, f"J1939 client sees the CAN client's EEC1 {got}")
+# commands
+check(cmd(cj, 37, b"\x00\x06")[0] == 156, "Set_J1939_Baud with two J1939 clients -> 156")
+check(cmd(cj, 27, b"\x00" * 4)[0] == 143, "Set_J1939_Interpacket_Time -> 143")
+rc, out = cmd(cj, 45, b"", 17)
+check(rc == 0 and out[:17].rstrip(b"\0") == b"500000", "J1939 connection speed")
+buf = ctypes.create_string_buffer(256)
+L.RP1210_GetHardwareStatusEx(cj, buf)
+check(buf.raw[64] & 0x90 == 0x90, f"CAN1 block shows CAN and J1939 ({buf.raw[64]:#x})")
+buf = ctypes.create_string_buffer(64)
+L.RP1210_GetHardwareStatus(cj, buf, 16, 0)
+check(buf.raw[2] & 1 and buf.raw[3] == 2, "legacy status: J1939 link, 2 clients")
+entry = j1939_msg(0xFEF1, 6, 0xF9, 0xFF, b"\x22" * 8)
+n0 = len(fake().j1939_sent)
+rc, out = cmd(cj, 22, bytes([1, 0]) + struct.pack("<HH", 20, len(entry)) + entry)
+check(rc == 0 and out[1] == 0, "Set_Broadcast_For_J1939 add")
+time.sleep(0.3)
+check(len([x for x in fake().j1939_sent[n0:] if x[1] == 0xFEF1]) >= 8, "J1939 broadcast list runs")
+cmd(cj, 22, bytes([3, 0]))
+check(cmd(c1, 22, bytes([5, 0, 0]))[0] == 144, "J1939 broadcast on a CAN client -> 144")
+check(L.RP1210_ClientDisconnect(cj2) == 0, "second J1939 client disconnects")
+check(cmd(cj, 37, b"\x00\x06")[0] == 0 and cmd(cj, 37, b"\x00\x05")[0] == 457, "Set_J1939_Baud: 500k ok, 250k -> 457")
+check(cmd(cj, 31, b"\x80")[0] == 227, "release an address never claimed -> 227")
+
 # --- unplug and replug --------------------------------------------------------------------------------------------------
 plugged[0] = False
 fake().unplugged = True
@@ -282,6 +403,9 @@ while not hub.ready and time.time() < end:
 time.sleep(0.3)
 check(send(c1, ext_msg(0x0CF00400, b"\x00" * 8)) == 0, "send works again after replug (client kept)")
 check(read(c1)[0] >= 0, "no error after replug")
+check(fake().claimed.get(0xF9) == NAME and "0d02" in fake().commands(), "after replug: J1939 mode and address F9 again")
+check(cmd(cj, 31, b"\xF9")[0] == 0 and cmd(cj, 31, b"\xF9")[0] == 227, "Release_J1939_Address F9")
+check(L.RP1210_ClientDisconnect(cj) == 0 and not hub.claimed, "J1939 client gone, nothing claimed")
 
 # --- NULL protocol, disallow, disconnect ------------------------------------------------------------------------------
 cn = connect("NULL")
@@ -336,19 +460,24 @@ if os.path.exists(CLIENT):
     check("echo 18EAFF00" in out and "18FFE0E0" in out, f"rp1210-test sends (echoed) and receives:\n{out}")
     time.sleep(0.3)
     check(not hub.clients, "daemon dropped the client when the process exited")
+    r = subprocess.run([CLIENT, "-n", SO, "-p", "J1939", "-a", "F9", "-t", "1", "-x", "18EA03F9#DAFE00"],
+                       capture_output=True, text=True, timeout=20, env=dict(os.environ))
+    out = r.stdout
+    check(r.returncode == 0 and "claimed J1939 address F9" in out and "PGN 0FEDA  SA 03  DA F9  [66]" in out,
+          f"rp1210-test J1939: claim, request, 66-byte reply:\n{out}{r.stderr}")
 
 # --- no daemon: connect fails cleanly ----------------------------------------------------------------------------------
 code = ("import ctypes,sys; L=ctypes.CDLL(sys.argv[1]); f=L.RP1210_ClientConnect; f.restype=ctypes.c_short;"
         "f.argtypes=[ctypes.c_ulong,ctypes.c_short,ctypes.c_char_p,ctypes.c_int,ctypes.c_int,ctypes.c_short];"
         "print(f(0,1,b'CAN',0,0,0))")
 r = subprocess.run([sys.executable, "-c", code, SO], capture_output=True, text=True, timeout=20,
-                   env=dict(os.environ, INLINE6_SOCKET=os.path.join(tmp, "nope.sock")))
+                   env=dict(os.environ, LRP1210_SOCKET=os.path.join(tmp, "nope.sock")))
 check(r.stdout.strip() == "142", f"no daemon -> 142 ({r.stdout.strip()} {r.stderr})")
 
 # --- SocketCAN bridge shares the bus with RP1210 clients (CI creates vcan0) -------------------------------------------
 vcan = os.environ.get("TEST_VCAN", "vcan0")
 if os.path.exists(f"/sys/class/net/{vcan}"):
-    from inline6can import socketcan as SC
+    from lrp1210 import socketcan as SC
     threading.Thread(target=D.serve_socketcan, args=(hub, vcan, 1, stopped.is_set), daemon=True).start()
     time.sleep(0.5)
     s = SC.open_socket(vcan)

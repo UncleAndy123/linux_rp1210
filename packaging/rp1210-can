@@ -1,4 +1,4 @@
 #!/usr/bin/python3
 import sys
-from inline6can.cli import main
+from lrp1210.cli import main
 sys.exit(main())

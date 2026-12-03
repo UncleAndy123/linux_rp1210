@@ -1,11 +1,23 @@
 #!/bin/sh
 set -e
-# 0.2.0: inline6-can.service + /etc/default/inline6-can were replaced by inline6d.service + /etc/default/inline6d
-if [ "$1" = "upgrade" ] && [ -d /run/systemd/system ]; then
-    systemctl stop inline6-can.service >/dev/null 2>&1 || true
-fi
-if [ "$1" = "upgrade" ] && [ -f /etc/default/inline6-can ] && [ ! -e /etc/default/inline6d ]; then
-    cp -p /etc/default/inline6-can /etc/default/inline6d.from-inline6-can || true
+# Earlier names: 0.1.x inline6-can.service + /etc/default/inline6-can; 0.2.x inline6d.service + /etc/default/inline6d.
+# 0.3.0 renamed everything (rp1210d, lrp1210). Keep the user's settings for postinst to carry over.
+if [ "$1" = "upgrade" ]; then
+    # bytecode Python wrote next to the old package (not owned by dpkg, would keep the directory)
+    rm -rf /usr/lib/python3/dist-packages/inline6can/__pycache__
+    if [ -d /run/systemd/system ]; then
+        for u in inline6-can.service inline6d.service; do
+            systemctl stop "$u" >/dev/null 2>&1 || true
+            systemctl disable "$u" >/dev/null 2>&1 || true
+        done
+    fi
+    for old in /etc/default/inline6d /etc/default/inline6-can; do
+        if [ -f "$old" ]; then
+            cp -p "$old" /etc/default/rp1210d.carry-over || true
+            break
+        fi
+    done
 fi
 dpkg-maintscript-helper rm_conffile /etc/default/inline6-can 0.2.0~ linux-rp1210 -- "$@"
+dpkg-maintscript-helper rm_conffile /etc/default/inline6d 0.3.0~ linux-rp1210 -- "$@"
 exit 0

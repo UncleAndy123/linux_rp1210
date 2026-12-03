@@ -5,18 +5,24 @@ rp1210-test \- list and try RP1210 implementations on Linux
 .B rp1210-test \-l
 .br
 .B rp1210-test
-[\fB\-n\fR \fIname\fR|\fIpath.so\fR] [\fB\-p\fR \fIprotocol\fR] [\fB\-t\fR \fIseconds\fR] [\fB\-x\fR \fIID\fR#\fIHEXDATA\fR]
+[\fB\-n\fR \fIname\fR|\fIpath.so\fR] [\fB\-p\fR \fIprotocol\fR] [\fB\-t\fR \fIseconds\fR] [\fB\-x\fR \fIID\fR#\fIHEXDATA\fR] [\fB\-a\fR \fIADDR\fR]
 .SH DESCRIPTION
 With \fB\-l\fR, lists the implementations named in \fI/rp1210/rp121032.ini\fR. Otherwise loads
-\fI/rp1210/so/NAME.so\fR (default \fBinline6\fR), connects to device 1, prints versions, hardware
+\fI/rp1210/so/NAME.so\fR (default \fBlrp1210\fR), connects to device 1, prints versions, hardware
 status and bus speed, sets all filters to pass, optionally sends one frame (echo on), prints received
 frames for the given time (default 5 s) and disconnects.
 .SH OPTIONS
 .TP
 .B \-p protocol
-Connect string, default \fBCAN:Baud=Auto\fR.
+Connect string, default \fBCAN:Baud=Auto\fR. \fBJ1939\fR or \fBJ1939:Baud=Auto\fR connects in J1939
+mode: received messages are printed as PGN, source, destination and data.
+.TP
+.B \-a ADDR
+J1939 mode: claim this source address (hex) with Protect_J1939_Address before sending.
 .TP
 .B \-x ID#HEXDATA
 Send one frame, e.g. \fB18EAFF00#00EE00\fR (IDs written with more than 3 hex digits are sent as 29-bit).
+In J1939 mode the 29-bit ID gives priority, PGN, destination and source, and the data may be up to 1785
+bytes (sent by BAM or RTS/CTS), e.g. \fB\-a F9 \-x 18EA03F9#DAFE00\fR requests the software ID from address 03.
 .SH SEE ALSO
-.BR inline6d (8)
+.BR rp1210d (8)

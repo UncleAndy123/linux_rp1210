@@ -1,8 +1,9 @@
 /*
- * rp1210-test: list RP1210 implementations on this Linux machine and exercise one over CAN.
+ * rp1210-test: list RP1210 implementations on this Linux machine and exercise one over CAN or J1939.
  *
  *   rp1210-test -l                              list implementations from /rp1210/rp121032.ini
- *   rp1210-test [-n inline6] [-p CAN:Baud=Auto] [-t 5] [-x 18EAFF00#00EE00]
+ *   rp1210-test [-n lrp1210] [-p CAN:Baud=Auto] [-t 5] [-x 18EAFF00#00EE00]
+ *   rp1210-test -p J1939 -a F9 -x 18EA03F9#DAFE00   claim F9, request software ID from 03
  *
  * Loads /rp1210/so/<name>.so with dlopen(), connects to device 1, prints versions and status, sets all
  * filters to pass, optionally sends one frame (with echo on), then prints received frames for -t seconds.
@@ -99,20 +100,25 @@ static int list_implementations(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *name = "inline6", *proto = "CAN:Baud=Auto", *tx = NULL;
-    int seconds = 5, opt;
-    while ((opt = getopt(argc, argv, "ln:p:t:x:h")) != -1) {
+    const char *name = "lrp1210", *proto = "CAN:Baud=Auto", *tx = NULL;
+    int seconds = 5, opt, claim = -1;
+    while ((opt = getopt(argc, argv, "a:ln:p:t:x:h")) != -1) {
         switch (opt) {
+        case 'a': claim = (int)strtol(optarg, NULL, 16); break;
         case 'l': return list_implementations();
         case 'n': name = optarg; break;
         case 'p': proto = optarg; break;
         case 't': seconds = atoi(optarg); break;
         case 'x': tx = optarg; break;
         default:
-            fprintf(stderr, "usage: %s [-l] [-n name|path.so] [-p protocol] [-t seconds] [-x ID#HEXDATA]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-l] [-n name|path.so] [-p protocol] [-t seconds] [-x ID#HEXDATA] [-a ADDR]\n"
+                            "  -p J1939 (or J1939:Baud=Auto) for J1939 mode; -a claims a J1939 address (hex);\n"
+                            "  in J1939 mode -x takes a 29-bit ID and up to 1785 data bytes, e.g. 18EA03F9#DAFE00\n",
+                    argv[0]);
             return 2;
         }
     }
+    int j1939 = strncasecmp(proto, "J1939", 5) == 0;
     char so[512];
     if (strchr(name, '/')) snprintf(so, sizeof so, "%s", name);
     else snprintf(so, sizeof so, RP1210_DIR "/so/%s.so", name);
@@ -154,8 +160,32 @@ int main(int argc, char **argv) {
     if (!pCommand(RP1210_Get_Protocol_Connection_Speed, cid, spd, 17)) printf("connection speed %s\n", spd);
     short rc = pCommand(RP1210_Set_All_Filters_States_to_Pass, cid, NULL, 0);
     if (rc) show_error("Set_All_Filters_States_to_Pass", rc);
+    if (j1939 && claim >= 0) {
+        /* NAME: arbitrary address capable, function 129 (off-board service tool), identity 0x1210 */
+        U8 pa[10] = {(U8)claim, 0x10, 0x12, 0xE0, 0xFF, 0x00, 0x81, 0x00, 0x80, BLOCK_UNTIL_DONE};
+        rc = pCommand(RP1210_Protect_J1939_Address, cid, pa, 10);
+        if (rc) show_error("Protect_J1939_Address", rc); else printf("claimed J1939 address %02X\n", claim);
+    }
 
-    if (tx) {
+    if (tx && j1939) {
+        static U8 m[6 + 1785];
+        U8 on = ECHO_ON;
+        pCommand(RP1210_Echo_Transmitted_Messages, cid, &on, 1);
+        unsigned long id = strtoul(tx, NULL, 16);
+        unsigned pf = id >> 16 & 0xFF, pgn = (unsigned)(id >> 8 & 0x3FF00) | (pf >= 240 ? (id >> 8 & 0xFF) : 0);
+        const char *hex = strchr(tx, '#');
+        int n = 0;
+        m[n++] = pgn; m[n++] = pgn >> 8; m[n++] = pgn >> 16;
+        m[n++] = id >> 26 & 7;                                   /* priority; RTS/CTS for long messages to one address */
+        m[n++] = id & 0xFF;                                      /* source */
+        m[n++] = pf >= 240 ? 0xFF : (id >> 8 & 0xFF);            /* destination */
+        for (const char *p = hex ? hex + 1 : ""; p[0] && p[1] && n < (int)sizeof m; p += 2) {
+            char byte[3] = {p[0], p[1], 0};
+            m[n++] = (U8)strtoul(byte, NULL, 16);
+        }
+        rc = pSend(cid, m, (short)n, 0, BLOCKING_IO);
+        if (rc) show_error("RP1210_SendMessage", rc); else printf("sent %s\n", tx);
+    } else if (tx) {
         U8 on = ECHO_ON, m[16];
         pCommand(RP1210_Echo_Transmitted_Messages, cid, &on, 1);
         unsigned long id = strtoul(tx, NULL, 16);
@@ -173,7 +203,7 @@ int main(int argc, char **argv) {
     }
 
     time_t end = time(NULL) + seconds;
-    U8 buf[64];
+    static U8 buf[2048];
     int count = 0;
     U8 to[2] = {100, 1};                         /* block up to 100 ms per read */
     pCommand(RP1210_Set_BlockTimeout, cid, to, 2);
@@ -183,6 +213,16 @@ int main(int argc, char **argv) {
         if (n == 0) continue;
         count++;
         unsigned ts = (unsigned)buf[0] << 24 | buf[1] << 16 | buf[2] << 8 | buf[3];
+        if (j1939) {
+            int e = tx ? 1 : 0, o = 4 + e;
+            unsigned pgn = buf[o] | buf[o + 1] << 8 | (unsigned)buf[o + 2] << 16;
+            printf("%10u  %sPGN %05X  SA %02X  DA %02X  [%d] ", ts, e && buf[4] ? "echo " : "", pgn, buf[o + 4], buf[o + 5],
+                   n - o - 6);
+            for (int i = o + 6; i < n && i < o + 6 + 32; i++) printf(" %02X", buf[i]);
+            printf("%s\n", n - o - 6 > 32 ? " ..." : "");
+            if (count >= 20 && !tx && claim < 0) break;
+            continue;
+        }
         int echo = tx ? 1 : 0, ext = buf[4 + echo] == EXTENDED_CAN, idlen = ext ? 4 : 2, o = 5 + echo;
         unsigned long id = 0;
         for (int i = 0; i < idlen; i++) id = id << 8 | buf[o + i];
@@ -191,7 +231,7 @@ int main(int argc, char **argv) {
         printf("\n");
         if (count >= 20 && !tx) break;
     }
-    printf("%d frames\n", count);
+    printf("%d %s\n", count, j1939 ? "messages" : "frames");
     rc = pDisconnect(cid);
     if (rc) show_error("RP1210_ClientDisconnect", rc);
     dlclose(h);

@@ -1,6 +1,6 @@
 """Protocol and driver tests against the simulated adapter. No hardware, no root.
 
-    python3 tests/test_inline6.py           (SocketCAN part runs only if a vcan interface named by
+    python3 tests/test_adapter.py           (SocketCAN part runs only if a vcan interface named by
                                              $TEST_VCAN, default vcan0, exists)
 """
 import os
@@ -14,9 +14,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from fake_adapter import FIXTURE, FakeAdapter               # noqa: E402
-from inline6can import protocol as P                          # noqa: E402
-from inline6can.device import Inline6                         # noqa: E402
-from inline6can import socketcan as S                         # noqa: E402
+from lrp1210 import protocol as P                          # noqa: E402
+from lrp1210.adapter import Adapter                         # noqa: E402
+from lrp1210 import socketcan as S                         # noqa: E402
 
 passed = 0
 
@@ -50,7 +50,7 @@ check(p.feed(bytes(bad) + P.build(0, 2, b"\x00", code=0x2D, sync=0xDC))[-1][1][0
 fake = FakeAdapter()
 rx = []
 logs = []
-i6 = Inline6(dev=fake, on_rx=lambda *a: rx.append(a), log=logs.append)
+i6 = Adapter(dev=fake, on_rx=lambda *a: rx.append(a), log=logs.append)
 i6.open(1)
 check(fake.commands() == FIXTURE["windows_open_sequence"], f"open sequence {fake.commands()}")
 check(i6.info.get("firmware") == "6.67", "firmware version from status")
@@ -71,7 +71,7 @@ check(fake.commands()[-3:] == FIXTURE["windows_close_sequence"], "close sequence
 
 # --- CAN2 uses header bit 7 --------------------------------------------------------------------------------
 fake = FakeAdapter()
-i6 = Inline6(dev=fake, log=lambda m: None)
+i6 = Adapter(dev=fake, log=lambda m: None)
 i6.open(2)
 i6.send(0x18FEF100, b"\x00" * 8)
 check(fake.sent[-1][1] == 0x84 and fake.sent[-2][1] == 0x80, "CAN2 sets header bit 7")
@@ -79,7 +79,7 @@ i6.close()
 
 # --- silent bus: unacknowledged frames fill the in-flight window and raise ------------------------------
 fake = FakeAdapter(nak=True)
-i6 = Inline6(dev=fake, log=lambda m: None, max_inflight=4)
+i6 = Adapter(dev=fake, log=lambda m: None, max_inflight=4)
 i6.open(1)
 try:
     for _ in range(5):
@@ -91,7 +91,7 @@ i6.close()
 
 # --- unplug: reader notices, send raises, close doesn't hang -----------------------------------------------
 fake = FakeAdapter()
-i6 = Inline6(dev=fake, log=logs.append)
+i6 = Adapter(dev=fake, log=logs.append)
 i6.open(1)
 fake.unplugged = True
 end = time.time() + 2
@@ -108,7 +108,7 @@ i6.close()
 check(time.time() - t0 < 2, "close after unplug is quick")
 
 # --- USB backend choice: pyusb when installed, else the built-in libusb backend ----------------------------
-import inline6can.device as D                                  # noqa: E402
+import lrp1210.adapter as D                                  # noqa: E402
 calls = []
 
 
@@ -134,7 +134,7 @@ D._find_pyusb = lambda: "PYUSB-DEV"
 check(D.find_device("auto") == ("PYUSB-DEV", "pyusb"), "auto prefers pyusb")
 check(D.find_device("libusb") == ("LIBUSB-DEV", "libusb"), "forced libusb")
 D._find_pyusb, D._find_libusb = real
-from inline6can import libusb as LU                            # noqa: E402
+from lrp1210 import libusb as LU                            # noqa: E402
 check(LU._err(-4, "x").errno == 19 and LU._err(-7, "x").errno == 110, "libusb errors map to errno")
 
 # --- SocketCAN conversion ----------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ check(S.from_socketcan(S.FRAME.pack(0x123 | S.CAN_RTR_FLAG, 0, b"\0" * 8)) is No
 vcan = os.environ.get("TEST_VCAN", "vcan0")
 if os.path.exists(f"/sys/class/net/{vcan}"):
     fake = FakeAdapter(rx_every=1)
-    i6 = Inline6(dev=fake, log=lambda m: None)
+    i6 = Adapter(dev=fake, log=lambda m: None)
     i6.open(1)
     stop = [False]
     t = threading.Thread(target=S.bridge, args=(i6, vcan), kwargs=dict(log=lambda m: None, stop=lambda: stop[0]))

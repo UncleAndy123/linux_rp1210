@@ -4,34 +4,34 @@
 set -eu
 cd "$(dirname "$0")/.."
 PKG=linux-rp1210
-VER=$(python3 -c 'import inline6can; print(inline6can.__version__)')
+VER=$(python3 -c 'import lrp1210; print(lrp1210.__version__)')
 ARCH=${ARCH:-$(dpkg --print-architecture)}
 R=build/root
 rm -rf build && mkdir -p "$R/DEBIAN" dist build/rp1210
 
 # RP1210 library and test client, built in a copy so native and cross builds don't mix
 cp rp1210/Makefile rp1210/*.c rp1210/*.h build/rp1210/
-make -s -C build/rp1210 VERSION="$VER" CC="${CC:-cc}" inline6.so rp1210-test
-${STRIP:-strip} --strip-unneeded build/rp1210/inline6.so build/rp1210/rp1210-test
+make -s -C build/rp1210 VERSION="$VER" CC="${CC:-cc}" lrp1210.so rp1210-test
+${STRIP:-strip} --strip-unneeded build/rp1210/lrp1210.so build/rp1210/rp1210-test
 
-install -d "$R/usr/lib/python3/dist-packages/inline6can"
-install -m 644 inline6can/*.py "$R/usr/lib/python3/dist-packages/inline6can/"
-install -D -m 755 packaging/inline6d "$R/usr/bin/inline6d"
-install -D -m 755 packaging/inline6-can "$R/usr/bin/inline6-can"
+install -d "$R/usr/lib/python3/dist-packages/lrp1210"
+install -m 644 lrp1210/*.py "$R/usr/lib/python3/dist-packages/lrp1210/"
+install -D -m 755 packaging/rp1210d "$R/usr/bin/rp1210d"
+install -D -m 755 packaging/rp1210-can "$R/usr/bin/rp1210-can"
 install -D -m 755 build/rp1210/rp1210-test "$R/usr/bin/rp1210-test"
 install -D -m 755 packaging/vcan-up "$R/usr/lib/linux-rp1210/vcan-up"
 install -D -m 755 packaging/rp1210-register "$R/usr/lib/linux-rp1210/rp1210-register"
-install -D -m 644 packaging/inline6d.service "$R/usr/lib/systemd/system/inline6d.service"
-install -D -m 644 packaging/60-cummins-inline6.rules "$R/usr/lib/udev/rules.d/60-cummins-inline6.rules"
-install -D -m 644 packaging/inline6d.default "$R/etc/default/inline6d"
+install -D -m 644 packaging/rp1210d.service "$R/usr/lib/systemd/system/rp1210d.service"
+install -D -m 644 packaging/60-lrp1210.rules "$R/usr/lib/udev/rules.d/60-lrp1210.rules"
+install -D -m 644 packaging/rp1210d.default "$R/etc/default/rp1210d"
 
 # RP1210E non-Windows layout (owner rp1210 is set in postinst)
-install -d -m 775 "$R/rp1210" "$R/rp1210/so" "$R/rp1210/inline6"
-install -m 555 build/rp1210/inline6.so "$R/rp1210/so/inline6.so"
-sed "s/@VERSION@/$VER/" packaging/inline6.ini > "$R/rp1210/inline6.ini"
-chmod 664 "$R/rp1210/inline6.ini"
+install -d -m 775 "$R/rp1210" "$R/rp1210/so" "$R/rp1210/lrp1210"
+install -m 555 build/rp1210/lrp1210.so "$R/rp1210/so/lrp1210.so"
+sed "s/@VERSION@/$VER/" packaging/lrp1210.ini > "$R/rp1210/lrp1210.ini"
+chmod 664 "$R/rp1210/lrp1210.ini"
 
-for m in inline6-can.1 rp1210-test.1 inline6d.8; do
+for m in rp1210-can.1 rp1210-test.1 rp1210d.8; do
     s=${m##*.}
     install -D -m 644 "packaging/$m" "$R/usr/share/man/man$s/$m"
     gzip -9n "$R/usr/share/man/man$s/$m"

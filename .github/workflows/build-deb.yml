@@ -20,20 +20,20 @@ jobs:
       - name: Build RP1210 library
         run: |
           make -C rp1210
-          nm -D --defined-only rp1210/inline6.so | awk '{print $3}' | sort > /tmp/syms
+          nm -D --defined-only rp1210/lrp1210.so | awk '{print $3}' | sort > /tmp/syms
           cat /tmp/syms
           [ "$(grep -c '^RP1210_' /tmp/syms)" = 12 ] && [ "$(wc -l < /tmp/syms)" = 12 ] || { echo "::error::unexpected exported symbols"; exit 1; }
 
       - name: Tests (simulated adapter)
         run: |
-          timeout 120 python3 -u tests/test_inline6.py
+          timeout 120 python3 -u tests/test_adapter.py
           timeout 180 python3 -u tests/test_rp1210.py
 
       - name: SocketCAN end-to-end test (vcan0)
         run: |
           if sudo modprobe vcan 2>/dev/null || { sudo apt-get install -y -qq linux-modules-extra-$(uname -r) >/dev/null && sudo modprobe vcan; }; then
             sudo ip link add dev vcan0 type vcan && sudo ip link set vcan0 up
-            TEST_VCAN=vcan0 timeout 120 python3 -u tests/test_inline6.py | tee /tmp/t.log
+            TEST_VCAN=vcan0 timeout 120 python3 -u tests/test_adapter.py | tee /tmp/t.log
             grep -q "SocketCAN end-to-end on vcan0: ok" /tmp/t.log
             TEST_VCAN=vcan0 timeout 180 python3 -u tests/test_rp1210.py | tee /tmp/t.log
             grep -q "SocketCAN bridge on vcan0: ok" /tmp/t.log
@@ -46,12 +46,12 @@ jobs:
         run: |
           deb=$(packaging/build-deb.sh | tail -1)
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
-          echo "version=$(python3 -c 'import inline6can; print(inline6can.__version__)')" >> "$GITHUB_OUTPUT"
+          echo "version=$(python3 -c 'import lrp1210; print(lrp1210.__version__)')" >> "$GITHUB_OUTPUT"
           dpkg-deb -I "$deb"
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu >/dev/null
           arm=$(ARCH=arm64 CC=aarch64-linux-gnu-gcc STRIP=aarch64-linux-gnu-strip packaging/build-deb.sh | tail -1)
           echo "arm=$arm" >> "$GITHUB_OUTPUT"
-          dpkg-deb --fsys-tarfile "$arm" | tar -xO ./rp1210/so/inline6.so | file - | grep -q aarch64
+          dpkg-deb --fsys-tarfile "$arm" | tar -xO ./rp1210/so/lrp1210.so | file - | grep -q aarch64
 
       - name: Lint
         continue-on-error: true
@@ -66,48 +66,51 @@ jobs:
           sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
           ! python3 -c "import usb" 2>/dev/null
           cd /
-          sudo systemctl stop inline6d
-          set +e; inline6-can; rc=$?; set -e
+          sudo systemctl stop rp1210d
+          set +e; rp1210-can; rc=$?; set -e
           [ "$rc" = 3 ] || { echo "::error::libusb fallback: expected exit 3 with no adapter, got $rc"; exit 1; }
           sudo rm /etc/apt/preferences.d/no-universe
           sudo apt-get purge -y -q linux-rp1210
 
-      - name: Upgrade from 0.1.1, install and smoke test
+      - name: Upgrade from 0.2.1 (old names), install and smoke test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 0.1.x -> 0.2.0 upgrade path: old service/config replaced by inline6d
-          gh release download v0.1.1 -p '*.deb' -D /tmp/old && sudo apt-get install -y -q /tmp/old/*.deb
-          echo 'OPTIONS="--backend libusb"' | sudo tee -a /etc/default/inline6-can
-          sudo mkdir -p /rp1210 && printf '[RP1210Support]\r\nAPIImplementations=OTHERVND\r\n' | sudo tee /rp1210/rp121032.ini
+          # 0.2.x -> 0.3.0: inline6d / inline6.so / "inline6" were renamed to rp1210d / lrp1210.so / "lrp1210"
+          gh release download v0.2.1 -p '*_amd64.deb' -D /tmp/old && sudo apt-get install -y -q /tmp/old/*.deb
+          echo 'OPTIONS="--backend libusb"' | sudo tee -a /etc/default/inline6d
+          sudo sed -i 's/^APIImplementations=.*/APIImplementations=OTHERVND,inline6/' /rp1210/rp121032.ini
           sudo apt-get install -y -q "./${{ steps.build.outputs.deb }}"
-          grep -q -- '--backend libusb' /etc/default/inline6d
-          [ ! -e /usr/lib/systemd/system/inline6-can.service ]
-          grep -qx 'APIImplementations=OTHERVND,inline6' /rp1210/rp121032.ini
+          grep -q -- '--backend libusb' /etc/default/rp1210d && grep -qx 'IFACE=rp1210can0' /etc/default/rp1210d
+          [ ! -e /usr/lib/systemd/system/inline6d.service ] && [ ! -e /rp1210/so/inline6.so ] && [ ! -e /etc/default/inline6d ]
+          ! systemctl is-enabled inline6d.service 2>/dev/null
+          grep -qx 'APIImplementations=OTHERVND,lrp1210' /rp1210/rp121032.ini
           # libusb-1.0-0 is already installed here, which satisfies "python3-usb | libusb-1.0-0" by itself
           sudo apt-get install -y -q python3-usb
           python3 -c "import usb; print('pyusb', usb.__version__)"
           cd /
-          inline6-can --version
-          sudo systemctl stop inline6d
+          rp1210-can --version
+          sudo systemctl stop rp1210d
           for b in auto pyusb libusb; do
-            set +e; inline6-can --backend $b; rc=$?; set -e
+            set +e; rp1210-can --backend $b; rc=$?; set -e
             [ "$rc" = 3 ] || { echo "::error::--backend $b: expected exit 3 with no adapter, got $rc"; exit 1; }
           done
-          systemd-analyze verify /usr/lib/systemd/system/inline6d.service 2>&1 | grep -v "man inline6d" || true
-          udevadm verify /usr/lib/udev/rules.d/60-cummins-inline6.rules
-          sudo systemctl start inline6d
-          id rp1210 && stat -c '%U:%G %a %n' /rp1210 /rp1210/so /rp1210/so/inline6.so /rp1210/inline6.ini /rp1210/rp121032.ini
+          systemd-analyze verify /usr/lib/systemd/system/rp1210d.service 2>&1 | grep -v "man rp1210d" || true
+          udevadm verify /usr/lib/udev/rules.d/60-lrp1210.rules
+          sudo systemctl start rp1210d
+          id rp1210 && stat -c '%U:%G %a %n' /rp1210 /rp1210/so /rp1210/so/lrp1210.so /rp1210/lrp1210.ini /rp1210/rp121032.ini
           sleep 3
-          systemctl is-active inline6d || { sudo journalctl -u inline6d --no-pager; exit 1; }
-          sudo journalctl -u inline6d --no-pager | tail -5
-          test -S /run/inline6/rp1210.sock
-          rp1210-test -l | tee /tmp/l && grep -q '^inline6 ' /tmp/l
-          set +e; rp1210-test -t 1 > /tmp/r 2>&1; rc=$?; set -e; cat /tmp/r
-          [ "$rc" = 1 ] && grep -q "error 142" /tmp/r
-          if lsmod | grep -q '^vcan'; then ip -details link show inline6; fi
+          systemctl is-active rp1210d || { sudo journalctl -u rp1210d --no-pager; exit 1; }
+          sudo journalctl -u rp1210d --no-pager | tail -5
+          test -S /run/rp1210d/api.sock
+          rp1210-test -l | tee /tmp/l && grep -q '^lrp1210 ' /tmp/l
+          for p in CAN J1939; do
+            set +e; rp1210-test -p $p -t 1 > /tmp/r 2>&1; rc=$?; set -e; cat /tmp/r
+            [ "$rc" = 1 ] && grep -q "error 142" /tmp/r
+          done
+          if lsmod | grep -q '^vcan'; then ip -details link show rp1210can0; fi
           sudo apt-get purge -y -q linux-rp1210
-          [ ! -e /usr/bin/inline6d ] && [ ! -e /etc/default/inline6d ] && [ ! -e /rp1210/so ]
+          [ ! -e /usr/bin/rp1210d ] && [ ! -e /etc/default/rp1210d ] && [ ! -e /rp1210/so ]
           grep -qx 'APIImplementations=OTHERVND' /rp1210/rp121032.ini
 
       - uses: actions/upload-artifact@v4
@@ -123,9 +126,9 @@ jobs:
         run: |
           tag="v$VERSION"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists - bump inline6can/__init__.py to publish a new one"
+            echo "Release $tag already exists - bump lrp1210/__init__.py to publish a new one"
           else
             gh release create "$tag" "${{ steps.build.outputs.deb }}" "${{ steps.build.outputs.arm }}" --target "$GITHUB_SHA" \
               --title "linux-rp1210 $VERSION" \
-              --notes "Install: \`sudo apt install ./linux-rp1210_${VERSION}_amd64.deb\` (arm64 for Raspberry Pi etc.), then plug in the INLINE 6. RP1210 programs: \`/rp1210/so/inline6.so\`, device 1, protocol CAN. SocketCAN: interface \`inline6\`. See the README."
+              --notes "Install: \`sudo apt install ./linux-rp1210_${VERSION}_amd64.deb\` (arm64 for Raspberry Pi etc.), then plug in the INLINE 6. RP1210 programs: implementation \`lrp1210\` (\`/rp1210/so/lrp1210.so\`), device 1, protocols CAN and J1939. SocketCAN: interface \`rp1210can0\`. See the README."
           fi

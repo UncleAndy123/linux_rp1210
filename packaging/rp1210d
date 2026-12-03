@@ -1,4 +1,4 @@
 #!/usr/bin/python3
 import sys
-from inline6can.daemon import main
+from lrp1210.daemon import main
 sys.exit(main())
