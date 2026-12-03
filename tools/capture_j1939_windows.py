@@ -12,7 +12,8 @@ Needs
 
 Run
   1. Wireshark -> USBPcap -> start capturing.
-  2. py -3-32 capture_j1939_windows.py          (options: --help)
+  2. Double-click capture_j1939_windows.exe (from the Releases page), or  py -3-32 capture_j1939_windows.py
+     (options: --help)
   3. When it says DONE, stop the capture and save it as .pcapng. Send the .pcapng and the .log it wrote.
 
 What it does (each step is separated by a ~2 s pause and logged with the time, to match the capture)
@@ -32,6 +33,7 @@ that nobody uses (the RTS is not answered and the adapter gives up).
 """
 import argparse
 import configparser
+import traceback
 import ctypes
 import os
 import struct
@@ -226,4 +228,15 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        rc = main()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code)
+        rc = e.code if isinstance(e.code, int) else 1
+    except Exception:
+        traceback.print_exc()
+        rc = 1
+    if getattr(sys, "frozen", False) and "-h" not in sys.argv and "--help" not in sys.argv:
+        input("\nPress Enter to close...")
+    sys.exit(rc)

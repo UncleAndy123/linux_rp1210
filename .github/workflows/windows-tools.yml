@@ -1,0 +1,48 @@
+name: Windows tools
+
+on:
+  push:
+    branches: [main]
+    paths: ["tools/**", ".github/workflows/windows-tools.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # CMNSI632.dll (Cummins RP1210) is 32-bit, so the exe must be too
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x86
+
+      - name: Build capture_j1939_windows.exe
+        shell: bash
+        run: |
+          python -c "import struct; assert struct.calcsize('P') == 4"
+          python -m pip install -q pyinstaller
+          python -m PyInstaller --onefile --console --noconfirm --clean tools/capture_j1939_windows.py
+          ./dist/capture_j1939_windows.exe --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capture_j1939_windows
+          path: dist/capture_j1939_windows.exe
+
+      - name: Publish to the "windows-tools" release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f windows-tools "$GITHUB_SHA" && git push -f origin refs/tags/windows-tools
+          if ! gh release view windows-tools >/dev/null 2>&1; then
+            gh release create windows-tools --prerelease --title "Windows capture tools" --notes \
+              "capture_j1939_windows.exe: drives a Cummins INLINE 6 in RP1210 J1939 mode on Windows (Cummins driver installed, Memory Integrity off) while Wireshark/USBPcap records. Double-click it, then send the .pcapng and the .log it writes. Built from tools/capture_j1939_windows.py by GitHub Actions; rebuilt on every change. Not affiliated with Cummins Inc."
+          fi
+          gh release upload windows-tools dist/capture_j1939_windows.exe --clobber
