@@ -310,6 +310,12 @@ check(0 <= c4 <= 127, "plain CAN still connects on a silent bus")
 rc, out = cmd(c4, 45, b"", 17)
 check(rc == 0 and out[:17].rstrip(b"\0") == b"0", "connection speed '0' until the rate is detected")
 L.RP1210_ClientDisconnect(c4)
+fake().replies[0x2B] = bytes(st[:2]) + b"\x43\x42" + bytes(st[4:])          # live bus, J1939 capture 12-03
+time.sleep(1.5)
+c5 = connect("CAN")
+rc, out = cmd(c5, 45, b"", 17)
+check(out[:17].rstrip(b"\0") == b"500000", f"status 43 42 -> 500000 ({out[:17]})")
+L.RP1210_ClientDisconnect(c5)
 fake().replies[0x2B] = bytes(st)
 time.sleep(1.5)
 

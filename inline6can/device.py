@@ -219,13 +219,14 @@ class Inline6:
     def speed(self, channel=1):
         """Bit rate the adapter has detected on a channel, in bit/s; 0 = not detected yet (silent bus).
 
-        From the status reply: byte 2 is 0x40 on a silent bus and 0x42 on a live 500k bus; the low bits are
-        taken as the rate (2 = 500k, 1 = 250k assumed). Only CAN1's byte is known.
+        Status reply bytes 2-3 seen: 40 41 silent bus, 42 42 and 43 42 live 500k bus, 40 40 after close.
+        Taken as: byte 2 bit 1 = rate detected, byte 3 low bits = rate (2 = 500k; 1 = 250k assumed).
+        Only CAN1's bytes are known.
         """
         st = self.cmd(C_STATUS)
-        if channel != 1 or len(st) < 3:
+        if channel != 1 or len(st) < 4 or not st[2] & 2:
             return 0
-        return {1: 250000, 2: 500000}.get(st[2] & 3, 0)
+        return {1: 250000, 2: 500000}.get(st[3] & 3, 0)
 
     def open(self, channel=1, baud=None):
         """init() + enable(channel); channel also becomes the default for send()."""

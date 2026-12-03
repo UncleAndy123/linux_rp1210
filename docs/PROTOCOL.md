@@ -47,7 +47,7 @@ CK = (−sum of the bytes after LEN, before CK) & 0xFF
 | `04 44` | init delay | `42` |
 | `54 00 32 0a` | CAN retries: 0x0032 ticks apart, 10 retries | `00` |
 | `46 00` | read adapter ID | `00` + ASCII ID |
-| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` once the bit rate is detected. inline6d reads the rate from the low bits of byte 2 (2 = 500k seen on a live bus; 1 = 250k assumed, unverified) |
+| `2b` | status | bytes 2–3: `40 41` on a silent bus, `42 42` or `43 42` on a live 500k bus, `40 40` after close. inline6d takes byte 2 bit 1 as "rate detected" and byte 3's low bits as the rate (2 = 500k; 1 = 250k assumed, unverified) |
 | `0d 04` | pass all frames of protocol 4 (raw CAN); channel in HDR bit 7 | `00` |
 
 Close: `05 40`, `2b`, `3d`.
@@ -79,6 +79,35 @@ DC 04 LENhi LENlo MSGID  TIMESTAMP(4, BE, ms)  FLAG  ID(4, BE)  DATA  CK
 ```
 
 This is the RP1210 `ReadMessage` layout. The adapter doesn't echo its own transmissions.
+
+## J1939 mode (confirmed, capture 2026-12-03, firmware 6.67)
+
+Captured with `tools/capture_j1939_windows.py` against the Cummins RP1210 DLL (`J1939:Baud=Auto,Channel=1`,
+device 254 = USB). Same open sequence as raw CAN up to the filters; the adapter does address claim, transport
+protocol (BAM and RTS/CTS) and reassembly itself. Data frames are type 1 and carry the RP1210 J1939 layout.
+
+| Host CODE DATA | Meaning | Adapter result |
+|---|---|---|
+| `0d 02` | pass all, J1939 | `00` |
+| `44 01 01 00` then `0d 12` | Set_All_Filters_States_to_Discard (clear filters, then discard) | `00`, `00` |
+| `0f` + 7 bytes | add J1939 filter: the RP1210 filter frame (flags, PGN LE 3, priority, SA, DA) | `00` |
+| `1f` + addr + NAME(8) + `00 00` | Protect_J1939_Address | after ~320 ms: addr + NAME + `00` (claimed) |
+| `05 20` | client disconnect (J1939; raw CAN uses `05 40`) | `20` |
+
+Echo on/off sends nothing to the adapter (the DLL does it).
+
+- **TX** (type 1): `00  PGN(3, LE)  HOW/PRIO  SA  DA  DATA…`, i.e. `00` + the RP1210 J1939 send format. BAM is
+  HOW bit 7. Data up to 20 bytes seen (transport done by the adapter).
+- **TX result** (code `2d`): `00` = accepted. Single frames and the BAM were confirmed within 1 ms. An RTS/CTS
+  send to an address nobody uses was answered `07` after ~3.8 s; the DLL re-sent the same frame (same MSGID)
+  twice more, then returned 159.
+- **RX** (type 1): `TIMESTAMP(4, BE, ms)  PGN(3, LE)  HOW/PRIO  SA  DA  DATA…`, the RP1210 J1939 read format.
+  Multi-packet messages arrive reassembled (66-byte FEDA by RTS/CTS to the claimed address and by BAM). HOW
+  was `06`/`07` (priority); bit 7 was not set for the BAM one.
+- The adapter answers a request for address claim itself and also reports its own claim as RX.
+- Unsolicited `48` with data `01` (adapter MSGID, no host MSGID) arrived once just after start-up. Meaning unknown.
+- Open question: with all filters passing, no other bus traffic arrived during the 60 s capture (only the
+  requested replies).
 
 ## Other command codes (from the driver code)
 
